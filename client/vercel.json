@@ -20,7 +20,7 @@
       "destination": "https://terplink-backend.vercel.app/api/$1"
     },
     {
-      "source": "/((?!api/|css/|js/|images/|favicon\\.svg|manifest\\.webmanifest).*)",
+      "source": "/((?!api/|css/|js/|images/|data/|favicon\\.svg|manifest\\.webmanifest).*)",
       "destination": "/index.html"
     }
   ]

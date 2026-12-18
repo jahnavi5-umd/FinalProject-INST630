@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.join(__dirname, "dist");
 
-// Defaults to "" so Vercel's /api/* edge rewrite in client_sim/vercel.json
+// Defaults to "" so Vercel's /api/* edge rewrite in client/vercel.json
 // proxies requests same-origin to https://terplink-backend.vercel.app/api/*
 // without cross-origin CORS preflights. Can still be overridden via env vars.
 const apiUrl = (
@@ -21,7 +21,7 @@ fs.rmSync(distDir, { recursive: true, force: true });
 fs.mkdirSync(distDir, { recursive: true });
 
 // Copy static directories and files into dist/
-for (const dir of ["css", "js", "images"]) {
+for (const dir of ["css", "js", "images", "data"]) {
   fs.cpSync(path.join(__dirname, dir), path.join(distDir, dir), { recursive: true });
 }
 for (const file of ["favicon.svg", "manifest.webmanifest"]) {
@@ -56,7 +56,7 @@ const distVercelJson = {
       destination: "https://terplink-backend.vercel.app/api/$1",
     },
     {
-      source: "/((?!api/|css/|js/|images/|favicon\\.svg|manifest\\.webmanifest).*)",
+      source: "/((?!api/|css/|js/|images/|data/|favicon\\.svg|manifest\\.webmanifest).*)",
       destination: "/index.html",
     },
   ],
@@ -68,5 +68,5 @@ fs.writeFileSync(
 );
 
 console.log(
-  `[client_sim] Built static bundle to dist/ (API mode: ${apiUrl || "same-origin /api rewrite"})`,
+  `[client] Built static bundle to dist/ (API mode: ${apiUrl || "same-origin /api rewrite"})`,
 );

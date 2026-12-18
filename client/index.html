@@ -7,19 +7,33 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="description" content="TerpLink - discover and RSVP to University of Maryland campus events." />
+    <meta
+      name="description"
+      content="TerpLink — discover, filter, RSVP to, and manage University of Maryland campus events."
+    />
     <!-- Optional: set content="https://your-terplink-server.vercel.app" when deploying frontend & backend separately -->
     <meta name="terplink-api-url" content="" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="stylesheet" href="/css/reset.css" />
-    <link rel="stylesheet" href="/css/index.css" />
-    <link rel="stylesheet" href="/css/app.css" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap"
+    />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="stylesheet" href="./css/reset.css" />
+    <link rel="stylesheet" href="./css/index.css" />
+    <link rel="stylesheet" href="./css/app.css" />
     <script src="https://accounts.google.com/gsi/client" async defer></script>
-    <title>TerpLink</title>
+    <title>TerpLink — UMD Campus Events</title>
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/js/main.js"></script>
+    <noscript>
+      <p style="padding: 24px; font-family: sans-serif">
+        TerpLink requires JavaScript to run. Please enable JavaScript and reload this page.
+      </p>
+    </noscript>
+    <script type="module" src="./js/main.js"></script>
   </body>
 </html>

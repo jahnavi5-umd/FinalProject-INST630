@@ -1,13 +1,37 @@
-// Thin fetch wrapper for TerpLink Vanilla JS client.
-// Session lives in an httpOnly cookie (with an in-memory + sessionStorage Bearer
-// fallback for browsers that block cross-origin cookies between separate deployments).
-// The X-Requested-With custom header is required by the server's CSRF guard.
+/**
+ * Data / API Client (Model layer).
+ * - In full-stack mode (Vercel deployment or localhost:3000 / :5000 with Express),
+ *   sends authenticated JSON requests to `/api/*` using httpOnly cookies + an
+ *   in-memory/sessionStorage Bearer fallback and the CSRF `X-Requested-With` header.
+ * - In standalone mode (VS Code Live Server or direct static HTML serving),
+ *   routes requests to `./demoStore.js` (backed by `./data/seed.json` + localStorage)
+ *   so every feature runs cleanly with zero console 404/401 network errors.
+ */
 
-const metaUrl = document.querySelector('meta[name="terplink-api-url"]')?.getAttribute("content") || "";
+import { handleDemoRequest, resetDemoData } from "./demoStore.js";
+
+const metaUrl =
+  document.querySelector('meta[name="terplink-api-url"]')?.getAttribute("content") || "";
 const rawBase = String(window.TERPLINK_API_URL ?? metaUrl ?? "")
   .trim()
   .replace(/\/+$/, "");
 const API_BASE = rawBase.endsWith("/api") ? rawBase.slice(0, -4) : rawBase;
+
+function detectStandaloneMode() {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("mode") === "demo") return true;
+  if (params.get("mode") === "api") return false;
+  if (API_BASE) return false;
+  const { protocol, hostname, port, pathname } = window.location;
+  if (protocol === "file:") return true;
+  if (pathname.endsWith(".html") || pathname.startsWith("/client/")) return true;
+  const isLocal = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+  if (isLocal && port !== "3000" && port !== "5000") return true;
+  return false;
+}
+
+export const isStandaloneMode = detectStandaloneMode();
+export { resetDemoData };
 
 const TOKEN_STORAGE_KEY = "tl_session_token";
 let memoryToken = null;
@@ -38,6 +62,14 @@ export class ApiError extends Error {
 }
 
 async function request(method, url, body) {
+  if (isStandaloneMode) {
+    try {
+      return await handleDemoRequest(method, url, body);
+    } catch (err) {
+      throw new ApiError(err?.message || "Request failed", err?.status || 400);
+    }
+  }
+
   const res = await fetch(`${API_BASE}/api${url}`, {
     method,
     credentials: API_BASE ? "include" : "same-origin",

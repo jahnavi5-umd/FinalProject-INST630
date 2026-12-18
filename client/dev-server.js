@@ -75,15 +75,18 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, { "Content-Type": contentType, "Cache-Control": "no-cache" });
       fs.createReadStream(filePath).pipe(res);
     } else {
-      // SPA fallback to index.html for routes (/login, /, /groups, /calendar)
+      // SPA fallback to index.html for routes (/login, /discover, /calendar, /groups, /profile, /admin)
       const indexPath = path.join(__dirname, "index.html");
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" });
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-cache",
+      });
       fs.createReadStream(indexPath).pipe(res);
     }
   });
 });
 
 server.listen(PORT, () => {
-  console.log(`\n  TerpLink HTML/CSS/JS Client (client_sim) running at http://localhost:${PORT}`);
+  console.log(`\n  TerpLink HTML/CSS/JS Client running at http://localhost:${PORT}`);
   console.log(`  Proxying /api -> http://${API_HOST}:${API_PORT}/api\n`);
 });
