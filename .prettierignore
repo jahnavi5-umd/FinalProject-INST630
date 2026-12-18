@@ -1,0 +1,7 @@
+node_modules/
+client/dist/
+package-lock.json
+server/package-lock.json
+*.md
+*.txt
+*.svg
