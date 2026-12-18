@@ -100,4 +100,3 @@ router.post("/organizations/:id/reject", validateObjectId(), async (req, res, ne
 });
 
 export default router;
-

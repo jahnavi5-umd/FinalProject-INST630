@@ -47,7 +47,11 @@ userSchema.methods.toClient = function toClient() {
     role: isAdmin ? "admin" : this.role,
     isAdmin,
     savedEvents: this.savedEvents.map(String),
-    rsvps: this.rsvps.map((r) => ({ eventId: String(r.event), passCode: r.passCode, createdAt: r.createdAt })),
+    rsvps: this.rsvps.map((r) => ({
+      eventId: String(r.event),
+      passCode: r.passCode,
+      createdAt: r.createdAt,
+    })),
     followedOrgs: this.followedOrgs.map(String),
   };
 };

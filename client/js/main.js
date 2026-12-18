@@ -1,4 +1,10 @@
-import { api, setSessionToken } from "./api.js";
+/**
+ * Application Controller, Router & Page Views (Controller / View layer).
+ * Coordinates state, History/Hash routing, authentication, and the six core views:
+ * Home (/), Discover (/discover), Calendar (/calendar), Groups (/groups),
+ * Profile (/profile), and Admin (/admin).
+ */
+import { api, isStandaloneMode, resetDemoData, setSessionToken } from "./api.js";
 import { icon, terpMark, wordmark } from "./icons.js";
 import { createDropdown } from "./dropdown.js";
 import {
@@ -6,6 +12,8 @@ import {
   renderOrgDetailModal,
   renderGroupModal,
   renderEventModal,
+  renderConfirmModal,
+  renderPromptModal,
 } from "./modals.js";
 import {
   dayNum,
@@ -19,7 +27,12 @@ import {
   downloadICS,
   escapeHtml,
   escapeAttr,
+  resolveAssetUrl,
+  countEventsByCategory,
+  prioritizeForUser,
   CATEGORIES,
+  DISCOVER_CATEGORIES,
+  EVENT_CATEGORIES,
   ORG_CATEGORIES,
   EVENT_SORT_OPTIONS,
   sortEvents,
@@ -31,8 +44,10 @@ const SPLASH_FADE_MS = 400;
 
 const MOBILE_TABS = [
   { to: "/", icon: "home", label: "Home" },
-  { to: "/groups", icon: "users", label: "Groups" },
+  { to: "/discover", icon: "compass", label: "Discover" },
   { to: "/calendar", icon: "calendar", label: "Calendar" },
+  { to: "/groups", icon: "users", label: "Groups" },
+  { to: "/profile", icon: "user", label: "Profile" },
 ];
 
 const GROUP_CATEGORY_OPTIONS = [
@@ -46,6 +61,24 @@ const GROUP_SORT_OPTIONS = [
   { value: "az", label: "Name (A–Z)" },
 ];
 
+const STATUS_FILTER_OPTIONS = [
+  { value: "all", label: "All statuses" },
+  { value: "pending", label: "Pending review", dotColor: "#d99b00" },
+  { value: "approved", label: "Approved", dotColor: "#147943" },
+  { value: "rejected", label: "Rejected", dotColor: "#e21833" },
+];
+
+const ADMIN_EVENT_CATEGORY_OPTIONS = [
+  { value: "all", label: "All categories" },
+  ...EVENT_CATEGORIES.map((c) => ({ value: c, label: c })),
+];
+
+const DISCOVER_CATEGORY_DROPDOWN_OPTIONS = DISCOVER_CATEGORIES.map((c) => ({
+  value: c,
+  label: c === "For you" ? "All categories" : c,
+  ...(c === "Free food" ? { dotColor: "#e21833" } : {}),
+}));
+
 // ============================================================================
 // Application State
 // ============================================================================
@@ -53,6 +86,13 @@ const state = {
   // Auth
   status: "loading", // "loading" | "authenticated" | "anonymous"
   user: null,
+  adminMode: (() => {
+    try {
+      return localStorage.getItem("tl_admin_mode") === "true";
+    } catch {
+      return false;
+    }
+  })(),
   authConfig: { googleClientId: null, allowedDomain: "umd.edu" },
   minElapsed: false,
   splashGone: false,
@@ -62,14 +102,25 @@ const state = {
   events: [],
   organizations: [],
   myOrganizations: [],
+  pendingCount: 0,
   loading: true,
   loadError: "",
   search: "",
 
   // Per-page UI state
   home: { activeCategory: "For you", sortBy: "soonest" },
+  discover: { activeCategory: "For you", sortBy: "soonest" },
   calendar: { tab: "going", sortBy: "soonest" },
   groups: { tab: "all", query: "", categoryFilter: "all", sortBy: "featured" },
+  admin: {
+    data: null,
+    loading: true,
+    error: "",
+    tab: "pending",
+    statusFilter: "all",
+    eventCatFilter: "all",
+    busyId: null,
+  },
 };
 
 const rootEl = document.getElementById("root");
@@ -94,8 +145,40 @@ function registerDropdown(dd) {
 // ============================================================================
 // Derived State Helpers
 // ============================================================================
+function canToggleAdmin(u = state.user) {
+  if (!u) return false;
+  const email = (u.email || "").trim().toLowerCase();
+  return Boolean(
+    email === "jahnavi5@umd.edu" ||
+    email === "jahnavi5@terpmail.umd.edu" ||
+    u.isAdmin ||
+    u.role === "admin",
+  );
+}
+
+function isAdminUser(u = state.user) {
+  return Boolean(canToggleAdmin(u) && state.adminMode);
+}
+
 function canManageItem(item) {
-  return Boolean(item?.canManage);
+  if (!item) return false;
+  if (canToggleAdmin()) return isAdminUser();
+  return Boolean(item.canManage);
+}
+
+function setAdminMode(nextVal) {
+  const next = typeof nextVal === "boolean" ? nextVal : !state.adminMode;
+  state.adminMode = next;
+  try {
+    localStorage.setItem("tl_admin_mode", String(next));
+  } catch {
+    // ignore storage errors
+  }
+  updateShellChrome();
+  refreshCurrentPage();
+  notify(
+    next ? "Admin mode enabled — edit & manage buttons active" : "Switched to Normal user view",
+  );
 }
 
 function getSavedSet() {
@@ -111,29 +194,50 @@ function getFollowSet() {
 }
 
 function getPostableOrgs() {
+  if (isAdminUser()) return state.organizations;
   return state.myOrganizations.filter((o) => o.status === "approved");
 }
 
 // ============================================================================
-// Router Helpers
+// Router Helpers (History API on server/Vercel; Hash routing on Live Server)
 // ============================================================================
+const VALID_ROUTES = ["/", "/login", "/discover", "/calendar", "/groups", "/profile", "/admin"];
+
 function getPathname() {
+  if (isStandaloneMode) {
+    const hash = window.location.hash.replace(/^#/, "") || "/";
+    return VALID_ROUTES.includes(hash) ? hash : "/";
+  }
   const p = window.location.pathname || "/";
-  const validRoutes = ["/", "/login", "/groups", "/calendar"];
-  if (validRoutes.includes(p)) return p;
-  return "/";
+  return VALID_ROUTES.includes(p) ? p : "/";
+}
+
+function setRouteUrl(target, replace = false) {
+  const normalized = target.startsWith("/") ? target : `/${target}`;
+  if (isStandaloneMode) {
+    const nextHash = `#${normalized}`;
+    if (window.location.hash !== nextHash) {
+      if (replace) {
+        const base = window.location.href.split("#")[0];
+        window.history.replaceState({}, "", `${base}${nextHash}`);
+      } else {
+        window.location.hash = nextHash;
+      }
+    }
+    return;
+  }
+  if (window.location.pathname !== normalized) {
+    if (replace) {
+      window.history.replaceState({}, "", normalized);
+    } else {
+      window.history.pushState({}, "", normalized);
+    }
+  }
 }
 
 function navigate(to, { replace = false, from = null } = {}) {
   if (from) state.returnTo = from;
-  const target = to.startsWith("/") ? to : `/${to}`;
-  if (window.location.pathname !== target) {
-    if (replace) {
-      window.history.replaceState({}, "", target);
-    } else {
-      window.history.pushState({}, "", target);
-    }
-  }
+  setRouteUrl(to, replace);
   window.scrollTo(0, 0);
   syncApp();
 }
@@ -141,6 +245,12 @@ function navigate(to, { replace = false, from = null } = {}) {
 window.addEventListener("popstate", () => {
   window.scrollTo(0, 0);
   syncApp();
+});
+window.addEventListener("hashchange", () => {
+  if (isStandaloneMode) {
+    window.scrollTo(0, 0);
+    syncApp();
+  }
 });
 
 // ============================================================================
@@ -196,6 +306,7 @@ async function loadAppData() {
     state.events = ev.events || [];
     state.organizations = orgs.organizations || [];
     state.myOrganizations = orgs.myOrganizations || [];
+    state.pendingCount = orgs.pendingCount || 0;
   } catch (err) {
     if (!handleAuthError(err)) {
       state.loadError = err?.message || "Failed to load data";
@@ -204,6 +315,24 @@ async function loadAppData() {
     state.loading = false;
     updateShellChrome();
     refreshCurrentPage();
+  }
+}
+
+async function loadAdminOverview() {
+  if (!isAdminUser()) return;
+  state.admin.loading = true;
+  state.admin.error = "";
+  if (currentRoute === "/admin") renderAdminBody();
+  try {
+    const res = await api.get("/admin/overview");
+    state.admin.data = res;
+  } catch (err) {
+    if (!handleAuthError(err)) {
+      state.admin.error = err?.message || "Failed to load admin overview";
+    }
+  } finally {
+    state.admin.loading = false;
+    if (currentRoute === "/admin") renderAdminPage();
   }
 }
 
@@ -320,6 +449,7 @@ function openGroupModal(initialGroup = null) {
           notify("Group submitted for Admin approval (jahnavi5@umd.edu)");
         }
         await loadAppData();
+        if (currentRoute === "/admin") await loadAdminOverview();
       } catch (err) {
         if (handleAuthError(err)) return;
         throw err;
@@ -328,13 +458,32 @@ function openGroupModal(initialGroup = null) {
   });
 }
 
+function confirmAction(opts) {
+  const modalRoot = document.getElementById("modal-root");
+  if (!modalRoot) return Promise.resolve(false);
+  return renderConfirmModal(modalRoot, opts);
+}
+
+function promptAction(opts) {
+  const modalRoot = document.getElementById("modal-root");
+  if (!modalRoot) return Promise.resolve(null);
+  return renderPromptModal(modalRoot, opts);
+}
+
 async function deleteGroup(org) {
-  if (!window.confirm(`Delete "${org.name}" and all of its events?`)) return;
+  const confirmed = await confirmAction({
+    title: `Delete "${org.name}"?`,
+    message: `This will permanently remove "${org.name}" and all of its published events.`,
+    confirmLabel: "Delete group",
+    danger: true,
+  });
+  if (!confirmed) return;
   try {
     const res = await api.del(`/organizations/${org.id}`);
     if (res.user) state.user = res.user;
     notify(`Deleted ${org.name}`);
     await loadAppData();
+    if (currentRoute === "/admin") await loadAdminOverview();
   } catch (err) {
     fail(err);
   }
@@ -360,6 +509,7 @@ function openEventModal(initialEvent = null, defaultOrgId = "") {
     initialEvent,
     availableOrgs: postableOrgs,
     defaultOrgId,
+    isAdmin: isAdminUser(),
     onSubmit: async (payload) => {
       try {
         if (initialEvent) {
@@ -370,6 +520,7 @@ function openEventModal(initialEvent = null, defaultOrgId = "") {
           notify("Event published to TerpLink");
         }
         await loadAppData();
+        if (currentRoute === "/admin") await loadAdminOverview();
       } catch (err) {
         if (handleAuthError(err)) return;
         throw err;
@@ -379,12 +530,19 @@ function openEventModal(initialEvent = null, defaultOrgId = "") {
 }
 
 async function deleteEvent(event) {
-  if (!window.confirm(`Delete the event "${event.title}"?`)) return;
+  const confirmed = await confirmAction({
+    title: `Delete "${event.title}"?`,
+    message: "This event and its attendee RSVPs will be permanently removed from TerpLink.",
+    confirmLabel: "Delete event",
+    danger: true,
+  });
+  if (!confirmed) return;
   try {
     const res = await api.del(`/events/${event.id}`);
     if (res.user) state.user = res.user;
     notify(`Deleted "${event.title}"`);
     await loadAppData();
+    if (currentRoute === "/admin") await loadAdminOverview();
   } catch (err) {
     fail(err);
   }
@@ -403,6 +561,17 @@ async function logout() {
     shellMounted = false;
     currentRoute = null;
     navigate("/login", { replace: true });
+  }
+}
+
+async function logoutEverywhere(btnEl) {
+  if (btnEl) btnEl.disabled = true;
+  try {
+    await api.post("/auth/logout-all");
+  } catch (err) {
+    handleAuthError(err);
+  } finally {
+    await logout();
   }
 }
 
@@ -461,7 +630,7 @@ function renderLoginScreen() {
   appContainerEl.innerHTML = `
     <div class="login-screen">
       <section class="login-hero">
-        <img src="/images/featured-maryland-day.jpg" alt="Crowd enjoying a live outdoor concert" />
+        <img src="${escapeAttr(resolveAssetUrl("./images/featured-maryland-day.jpg"))}" alt="Crowd enjoying a live outdoor concert on campus" />
         <div class="login-shade"></div>
         <div class="brand login-brand">
           ${terpMark()}
@@ -517,6 +686,95 @@ function renderLoginScreen() {
     if (statusEl) statusEl.hidden = !busy;
   }
 
+  async function finishLogin(u, token = null) {
+    if (token) setSessionToken(token);
+    state.user = u;
+    state.status = "authenticated";
+    const to =
+      typeof state.returnTo === "string" &&
+      state.returnTo.startsWith("/") &&
+      !state.returnTo.startsWith("//") &&
+      state.returnTo !== "/login"
+        ? state.returnTo
+        : "/";
+    state.returnTo = "/";
+    navigate(to, { replace: true });
+    loadAppData();
+  }
+
+  if (isStandaloneMode || state.authConfig.demoMode) {
+    slotEl.innerHTML = `
+      <div class="sim-quick-accounts" aria-label="Demo campus accounts">
+        <p class="sim-quick-label">Quick demo sign-in (Standalone mode)</p>
+        <button type="button" class="sim-account-row" data-demo-email="alex.terp@terpmail.umd.edu">
+          <span class="sim-account-avatar">AR</span>
+          <span class="sim-account-info">
+            <b>Alex Rivera <span class="sim-role-tag">Student</span></b>
+            <span>alex.terp@terpmail.umd.edu</span>
+          </span>
+          ${icon("arrow", 16)}
+        </button>
+        <button type="button" class="sim-account-row" data-demo-email="jahnavi5@umd.edu">
+          <span class="sim-account-avatar dark">JS</span>
+          <span class="sim-account-info">
+            <b>Jahnavi Sharma <span class="sim-role-tag admin">Admin</span></b>
+            <span>jahnavi5@umd.edu</span>
+          </span>
+          ${icon("arrow", 16)}
+        </button>
+        <button type="button" class="sim-account-row" data-demo-email="visitor@gmail.com">
+          <span class="sim-account-avatar muted">VG</span>
+          <span class="sim-account-info">
+            <b>External Visitor <span class="sim-role-tag blocked">Blocked</span></b>
+            <span>visitor@gmail.com (tests domain gate)</span>
+          </span>
+          ${icon("shield", 16)}
+        </button>
+      </div>
+      <form class="sim-custom-form" id="sim-login-form" novalidate>
+        <label class="form-field">
+          <span>Or enter any UMD email</span>
+          <input
+            type="email"
+            id="sim-email-input"
+            placeholder="yourid@umd.edu"
+            autocomplete="email"
+            required
+          />
+        </label>
+        <button type="submit" class="sim-custom-submit">
+          Continue with UMD email ${icon("arrow", 15)}
+        </button>
+      </form>
+      <p class="demo-mode-badge">
+        Running in <b>standalone Live Server mode</b> — data loads from <code>./data/seed.json</code> and saves locally in your browser.
+      </p>
+    `;
+
+    async function runDemoLogin(email) {
+      setLoginError("");
+      setLoginBusy(true);
+      try {
+        const { user: u } = await api.post("/auth/demo", { email });
+        await finishLogin(u);
+      } catch (err) {
+        setLoginError(err?.message || "Sign-in failed. Please try again.");
+      } finally {
+        setLoginBusy(false);
+      }
+    }
+
+    slotEl.querySelectorAll("button[data-demo-email]").forEach((btn) => {
+      btn.addEventListener("click", () => runDemoLogin(btn.dataset.demoEmail));
+    });
+    slotEl.querySelector("#sim-login-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const email = slotEl.querySelector("#sim-email-input").value;
+      runDemoLogin(email);
+    });
+    return;
+  }
+
   if (!state.authConfig.googleClientId) {
     slotEl.innerHTML = `
       <div class="login-error" role="alert">
@@ -541,19 +799,7 @@ function renderLoginScreen() {
       const { user: u, token } = await api.post("/auth/google", {
         credential: response.credential,
       });
-      if (token) setSessionToken(token);
-      state.user = u;
-      state.status = "authenticated";
-      const to =
-        typeof state.returnTo === "string" &&
-        state.returnTo.startsWith("/") &&
-        !state.returnTo.startsWith("//") &&
-        state.returnTo !== "/login"
-          ? state.returnTo
-          : "/";
-      state.returnTo = "/";
-      navigate(to, { replace: true });
-      loadAppData();
+      await finishLogin(u, token);
     } catch (err) {
       setLoginError(err?.message || "Google sign-in failed. Please try again.");
       window.google?.accounts?.id?.disableAutoSelect?.();
@@ -613,6 +859,7 @@ function ensureShellMounted() {
   shellMounted = true;
   appContainerEl.innerHTML = `
     <div class="app-shell">
+      <a class="skip-link" href="#main-content">Skip to main content</a>
       <header class="topbar">
         <a class="brand" href="/" id="shell-brand-link" aria-label="TerpLink home">
           ${terpMark()}
@@ -631,21 +878,14 @@ function ensureShellMounted() {
             />
           </label>
           <button
-            class="icon-button"
+            class="icon-button notification"
             id="shell-bell-btn"
             aria-label="Notifications"
           >
             ${icon("bell")}
+            <i></i>
           </button>
-          <button
-            class="header-signout-btn"
-            id="shell-signout-btn"
-            aria-label="Sign out"
-            title="Sign out"
-          >
-            ${icon("logout", 15)}
-            <span>Sign out</span>
-          </button>
+          <button class="avatar" id="shell-avatar-btn" aria-label="Open profile"></button>
         </div>
       </header>
 
@@ -653,7 +893,7 @@ function ensureShellMounted() {
 
       <nav class="mobile-nav" id="shell-mobile-nav" aria-label="Mobile navigation"></nav>
 
-      <div id="toast-root"></div>
+      <div id="toast-root" aria-live="polite" aria-atomic="true"></div>
       <div id="modal-root"></div>
     </div>
   `;
@@ -680,25 +920,31 @@ function ensureShellMounted() {
   desktopSearchInput.addEventListener("input", (e) => {
     state.search = e.target.value;
     const p = getPathname();
-    if (p !== "/") {
-      navigate("/");
+    if (p !== "/" && p !== "/discover") {
+      navigate("/discover");
       desktopSearchInput.focus();
     } else {
       syncSearchInputs(desktopSearchInput);
-      updateHomeFeedResults();
+      if (p === "/") updateHomeFeedResults();
+      else if (p === "/discover") updateDiscoverResults();
     }
   });
 
   appContainerEl.querySelector("#shell-bell-btn").addEventListener("click", () => {
-    notify("You’re all caught up");
+    if (state.pendingCount > 0 && isAdminUser()) {
+      navigate("/admin");
+    } else {
+      notify("You’re all caught up");
+    }
   });
 
-  appContainerEl.querySelector("#shell-signout-btn").addEventListener("click", () => {
-    logout();
+  appContainerEl.querySelector("#shell-avatar-btn").addEventListener("click", () => {
+    navigate("/profile");
   });
 
-  // Delegated click handler on #page-outlet for EventCard buttons & card details
-  appContainerEl.querySelector("#page-outlet").addEventListener("click", (e) => {
+  // Delegated click & keyboard handler on #page-outlet for EventCard buttons & card details
+  const pageOutlet = appContainerEl.querySelector("#page-outlet");
+  pageOutlet.addEventListener("click", (e) => {
     const saveBtn = e.target.closest('[data-action="toggle-save"]');
     if (saveBtn) {
       e.stopPropagation();
@@ -715,7 +961,9 @@ function ensureShellMounted() {
     const editBtn = e.target.closest('[data-action="edit-event"]');
     if (editBtn) {
       e.stopPropagation();
-      const ev = state.events.find((x) => x.id === editBtn.dataset.eventId);
+      const ev =
+        state.events.find((x) => x.id === editBtn.dataset.eventId) ||
+        state.admin.data?.events?.find((x) => x.id === editBtn.dataset.eventId);
       if (ev) openEventModal(ev);
       return;
     }
@@ -723,6 +971,25 @@ function ensureShellMounted() {
     if (cardTrigger) {
       const ev = state.events.find((x) => x.id === cardTrigger.dataset.openEventId);
       if (ev) openRsvp(ev);
+    }
+  });
+
+  pageOutlet.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const cardTrigger = e.target.closest("[data-open-event-id]");
+    if (cardTrigger && e.target === cardTrigger) {
+      e.preventDefault();
+      const ev = state.events.find((x) => x.id === cardTrigger.dataset.openEventId);
+      if (ev) openRsvp(ev);
+      return;
+    }
+    const orgTrigger = e.target.closest('[data-group-action="view-org"]');
+    if (orgTrigger && e.target === orgTrigger) {
+      e.preventDefault();
+      const org =
+        state.organizations.find((o) => o.id === orgTrigger.dataset.orgId) ||
+        state.myOrganizations.find((o) => o.id === orgTrigger.dataset.orgId);
+      if (org) openOrgDetail(org);
     }
   });
 
@@ -735,8 +1002,16 @@ function syncSearchInputs(sourceInput = null) {
     desktopInput.value = state.search;
   }
   const homeMobileInput = document.getElementById("home-mobile-search");
-  if (homeMobileInput && homeMobileInput !== sourceInput && homeMobileInput.value !== state.search) {
+  if (
+    homeMobileInput &&
+    homeMobileInput !== sourceInput &&
+    homeMobileInput.value !== state.search
+  ) {
     homeMobileInput.value = state.search;
+  }
+  const discoverInput = document.getElementById("discover-search-input");
+  if (discoverInput && discoverInput !== sourceInput && discoverInput.value !== state.search) {
+    discoverInput.value = state.search;
   }
 }
 
@@ -745,13 +1020,29 @@ function updateShellChrome() {
   const pathname = getPathname();
   const isActive = (to) => (to === "/" ? pathname === "/" : pathname.startsWith(to));
 
+  const routeHref = (r) => (isStandaloneMode ? `#${r}` : r);
   const desktopNav = document.getElementById("shell-desktop-nav");
   if (desktopNav) {
     desktopNav.innerHTML = `
-      <a href="/" data-route="/" class="${pathname === "/" ? "active" : ""}">Home</a>
-      <a href="/groups" data-route="/groups" class="${pathname.startsWith("/groups") ? "active" : ""}">Groups</a>
-      <a href="/calendar" data-route="/calendar" class="${pathname.startsWith("/calendar") ? "active" : ""}">My calendar</a>
+      <a href="${routeHref("/")}" data-route="/" class="${pathname === "/" ? "active" : ""}" ${pathname === "/" ? 'aria-current="page"' : ""}>Home</a>
+      <a href="${routeHref("/discover")}" data-route="/discover" class="${pathname.startsWith("/discover") ? "active" : ""}" ${pathname.startsWith("/discover") ? 'aria-current="page"' : ""}>Discover</a>
+      <a href="${routeHref("/groups")}" data-route="/groups" class="${pathname.startsWith("/groups") ? "active" : ""}" ${pathname.startsWith("/groups") ? 'aria-current="page"' : ""}>Organizations</a>
+      <a href="${routeHref("/calendar")}" data-route="/calendar" class="${pathname.startsWith("/calendar") ? "active" : ""}" ${pathname.startsWith("/calendar") ? 'aria-current="page"' : ""}>My calendar</a>
+      ${
+        isAdminUser()
+          ? `<a href="${routeHref("/admin")}" data-route="/admin" class="${pathname.startsWith("/admin") ? "active" : ""}" ${pathname.startsWith("/admin") ? 'aria-current="page"' : ""}>Admin${
+              state.pendingCount > 0 ? ` (${state.pendingCount})` : ""
+            }</a>`
+          : ""
+      }
     `;
+  }
+
+  const avatarBtn = document.getElementById("shell-avatar-btn");
+  if (avatarBtn) {
+    avatarBtn.innerHTML = state.user.picture
+      ? `<img src="${escapeAttr(state.user.picture)}" alt="" referrerpolicy="no-referrer" />`
+      : escapeHtml(state.user.initials || "T");
   }
 
   const mobileNav = document.getElementById("shell-mobile-nav");
@@ -782,15 +1073,17 @@ function renderEventCardHtml(event, { saved, going }) {
   return `
     <article class="event-card">
       <div class="card-image" data-open-event-id="${escapeAttr(event.id)}">
-        <img src="${escapeAttr(event.image)}" alt="" loading="lazy" />
+        <img src="${escapeAttr(resolveAssetUrl(event.image))}" alt="${escapeAttr(event.title)} event cover" loading="lazy" />
         <div class="date-tile">
           <strong>${dayNum(event.startsAt)}</strong>
           <span>${monthAbbr(event.startsAt)}</span>
         </div>
         <button
+          type="button"
           class="save-button ${saved ? "saved" : ""}"
           data-action="toggle-save"
           data-event-id="${escapeAttr(event.id)}"
+          aria-pressed="${saved}"
           aria-label="${saved ? "Remove from saved" : "Save event"}"
         >
           ${icon("bookmark", 19, saved)}
@@ -803,7 +1096,7 @@ function renderEventCardHtml(event, { saved, going }) {
       </div>
       <div class="card-body">
         <p class="card-org">${escapeHtml(event.org)}</p>
-        <h3 data-open-event-id="${escapeAttr(event.id)}">${escapeHtml(event.title)}</h3>
+        <h3 data-open-event-id="${escapeAttr(event.id)}" role="button" tabindex="0">${escapeHtml(event.title)}</h3>
         <div class="detail">
           ${icon("clock", 16)} ${timeOf(event.startsAt)}
         </div>
@@ -863,10 +1156,18 @@ function updateHomeFeedResults() {
   const container = document.getElementById("home-feed-container");
   if (!container) return;
   const { feed } = getHomeFeaturedAndFeed();
-  const visibleEvents = sortEvents(
+  let visibleEvents = sortEvents(
     filterEvents(feed, state.home.activeCategory, state.search),
     state.home.sortBy,
   );
+  if (state.home.activeCategory === "For you" && state.home.sortBy === "soonest") {
+    const prefs = getUserPrefs();
+    visibleEvents = prioritizeForUser(
+      visibleEvents,
+      prefs.favoriteCategories || [],
+      state.user?.followedOrgs || [],
+    );
+  }
   const savedSet = getSavedSet();
   const rsvpMap = getRsvpMap();
 
@@ -913,7 +1214,7 @@ function renderHomePage() {
   ).split("\n");
 
   outlet.innerHTML = `
-    <main id="feed">
+    <main id="main-content" tabindex="-1">
       <section class="welcome-row">
         <div>
           <p class="eyebrow">${escapeHtml(longToday())}</p>
@@ -961,7 +1262,7 @@ function renderHomePage() {
         featured
           ? `
         <section class="featured">
-          <img src="${escapeAttr(featured.image)}" alt="${escapeAttr(featured.title)}" />
+          <img src="${escapeAttr(resolveAssetUrl(featured.image))}" alt="${escapeAttr(featured.title)} featured event banner" />
           <div class="featured-shade"></div>
           <div class="featured-date">
             <b>${dayNum(featured.startsAt)}</b>
@@ -1000,13 +1301,18 @@ function renderHomePage() {
           </div>
           <div class="section-heading-actions">
             <span id="home-sort-dd-slot"></span>
+            <button class="text-button" id="home-see-all-btn">
+              See all ${icon("arrow", 17)}
+            </button>
           </div>
         </div>
         <div class="category-scroll" id="home-category-scroll">
           ${CATEGORIES.map(
             (cat) => `
             <button
+              type="button"
               data-category="${escapeAttr(cat)}"
+              aria-pressed="${state.home.activeCategory === cat}"
               class="${state.home.activeCategory === cat ? "active" : ""}"
             >
               ${cat === "Free food" ? '<span class="tiny-dot"></span>' : ""}
@@ -1087,13 +1393,19 @@ function renderHomePage() {
     featuredBtn.addEventListener("click", () => openRsvp(featured));
   }
 
+  outlet.querySelector("#home-see-all-btn").addEventListener("click", () => {
+    navigate("/discover");
+  });
+
   const catScroll = outlet.querySelector("#home-category-scroll");
   catScroll.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-category]");
     if (!btn) return;
     state.home.activeCategory = btn.dataset.category;
     catScroll.querySelectorAll("button[data-category]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.category === state.home.activeCategory);
+      const isAct = b.dataset.category === state.home.activeCategory;
+      b.classList.toggle("active", isAct);
+      b.setAttribute("aria-pressed", String(isAct));
     });
     updateHomeFeedResults();
   });
@@ -1111,9 +1423,10 @@ function renderHomePage() {
     else navigate("/groups");
   });
   orgList.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
+    if (e.key === "Enter" || e.key === " ") {
       const item = e.target.closest(".org-item");
       if (!item) return;
+      if (e.key === " ") e.preventDefault();
       const org = state.organizations.find((o) => o.id === item.dataset.orgId);
       if (org) openOrgDetail(org);
       else navigate("/groups");
@@ -1124,7 +1437,198 @@ function renderHomePage() {
 }
 
 // ============================================================================
-// Page 2: Calendar (/calendar)
+// Page 2: Discover (/discover)
+// ============================================================================
+function updateDiscoverResults() {
+  const countEl = document.getElementById("discover-result-count");
+  const container = document.getElementById("discover-results-container");
+  const clearBtn = document.getElementById("discover-clear-search");
+  if (!container || !countEl) return;
+
+  if (clearBtn) clearBtn.hidden = !state.search;
+
+  const visible = sortEvents(
+    filterEvents(state.events, state.discover.activeCategory, state.search),
+    state.discover.sortBy,
+  );
+  const savedSet = getSavedSet();
+  const rsvpMap = getRsvpMap();
+
+  countEl.textContent = state.loading
+    ? "Loading events…"
+    : `${visible.length} ${visible.length === 1 ? "event" : "events"}`;
+
+  if (visible.length) {
+    container.innerHTML = `
+      <div class="event-grid event-list">
+        ${visible
+          .map((event) =>
+            renderEventCardHtml(event, {
+              saved: savedSet.has(event.id),
+              going: rsvpMap.has(event.id),
+            }),
+          )
+          .join("")}
+      </div>
+    `;
+  } else if (!state.loading) {
+    container.innerHTML = `
+      <div class="empty-state">
+        ${icon("search", 28)}
+        <h3>No events found</h3>
+        <p>Try another search or category.</p>
+      </div>
+    `;
+  } else {
+    container.innerHTML = "";
+  }
+}
+
+function renderDiscoverPage() {
+  cleanupPageDropdowns();
+  const outlet = document.getElementById("page-outlet");
+  if (!outlet) return;
+
+  const categoryCounts = countEventsByCategory(state.events);
+  outlet.innerHTML = `
+    <main class="page" id="main-content" tabindex="-1">
+      <section class="page-heading page-heading-row">
+        <div>
+          <p class="eyebrow">EXPLORE CAMPUS</p>
+          <h1>Discover events</h1>
+          <p>Search every upcoming event across UMD’s student organizations.</p>
+        </div>
+        <button class="action-pill dark" id="discover-create-event-btn">
+          ${icon("plus", 16)} Create event
+        </button>
+      </section>
+
+      <div class="filter-toolbar">
+        <label class="mobile-search search-field">
+          ${icon("search", 19)}
+          <input
+            id="discover-search-input"
+            value="${escapeAttr(state.search)}"
+            maxlength="80"
+            placeholder="Search events & organizations"
+            aria-label="Search events and organizations"
+          />
+          <button
+            type="button"
+            class="clear-search"
+            id="discover-clear-search"
+            aria-label="Clear search"
+            ${state.search ? "" : "hidden"}
+          >
+            ${icon("close", 16)}
+          </button>
+        </label>
+
+        <div class="filter-dropdowns" id="discover-filter-dropdowns"></div>
+      </div>
+
+      <div class="category-scroll" id="discover-category-scroll">
+        ${DISCOVER_CATEGORIES.map((cat) => {
+          const isAct = state.discover.activeCategory === cat;
+          const cnt = cat === "For you" ? state.events.length : categoryCounts[cat];
+          return `
+          <button
+            type="button"
+            data-category="${escapeAttr(cat)}"
+            aria-pressed="${isAct}"
+            class="${isAct ? "active" : ""}"
+          >
+            ${cat === "Free food" ? '<span class="tiny-dot"></span>' : ""}
+            ${escapeHtml(cat === "For you" ? "All events" : cat)}${
+              typeof cnt === "number" ? `<span class="cat-pill-count">${cnt}</span>` : ""
+            }
+          </button>
+        `;
+        }).join("")}
+      </div>
+
+      <h2 class="sr-only">Matching events</h2>
+      <p class="result-count" id="discover-result-count" aria-live="polite"></p>
+
+      <div id="discover-results-container"></div>
+    </main>
+  `;
+
+  outlet.querySelector("#discover-create-event-btn").addEventListener("click", () => {
+    openEventModal(null);
+  });
+
+  const searchInput = outlet.querySelector("#discover-search-input");
+  const clearBtn = outlet.querySelector("#discover-clear-search");
+
+  searchInput.addEventListener("input", (e) => {
+    state.search = e.target.value;
+    syncSearchInputs(searchInput);
+    updateDiscoverResults();
+  });
+
+  clearBtn.addEventListener("click", (e) => {
+    e.preventDefault();
+    state.search = "";
+    searchInput.value = "";
+    syncSearchInputs(searchInput);
+    updateDiscoverResults();
+    searchInput.focus();
+  });
+
+  const catScroll = outlet.querySelector("#discover-category-scroll");
+  function syncCategoryPills() {
+    catScroll.querySelectorAll("button[data-category]").forEach((b) => {
+      const isAct = b.dataset.category === state.discover.activeCategory;
+      b.classList.toggle("active", isAct);
+      b.setAttribute("aria-pressed", String(isAct));
+    });
+  }
+
+  const filterDropdowns = outlet.querySelector("#discover-filter-dropdowns");
+  const catDd = registerDropdown(
+    createDropdown({
+      variant: "pill",
+      value: state.discover.activeCategory,
+      onChange: (val) => {
+        state.discover.activeCategory = val;
+        syncCategoryPills();
+        updateDiscoverResults();
+      },
+      options: DISCOVER_CATEGORY_DROPDOWN_OPTIONS,
+      ariaLabel: "Filter by category",
+    }),
+  );
+  const sortDd = registerDropdown(
+    createDropdown({
+      variant: "pill",
+      align: "right",
+      value: state.discover.sortBy,
+      onChange: (val) => {
+        state.discover.sortBy = val;
+        updateDiscoverResults();
+      },
+      options: EVENT_SORT_OPTIONS,
+      ariaLabel: "Sort events",
+    }),
+  );
+  filterDropdowns.appendChild(catDd);
+  filterDropdowns.appendChild(sortDd);
+
+  catScroll.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-category]");
+    if (!btn) return;
+    state.discover.activeCategory = btn.dataset.category;
+    catDd.setValue(state.discover.activeCategory);
+    syncCategoryPills();
+    updateDiscoverResults();
+  });
+
+  updateDiscoverResults();
+}
+
+// ============================================================================
+// Page 3: Calendar (/calendar)
 // ============================================================================
 function renderCalendarPage() {
   cleanupPageDropdowns();
@@ -1145,7 +1649,7 @@ function renderCalendarPage() {
   const list = tab === "going" ? going : saved;
 
   outlet.innerHTML = `
-    <main class="page">
+    <main class="page" id="main-content" tabindex="-1">
       <section class="page-heading page-heading-row">
         <div>
           <p class="eyebrow">MY SCHEDULE</p>
@@ -1199,7 +1703,7 @@ function renderCalendarPage() {
                       ${icon("pin", 15)} ${escapeHtml(event.location)}
                     </div>
                   </div>
-                  <img src="${escapeAttr(event.image)}" alt="" />
+                  <img src="${escapeAttr(resolveAssetUrl(event.image))}" alt="${escapeAttr(event.title)} event cover" />
                 </div>
                 <div class="schedule-actions">
                   ${
@@ -1243,8 +1747,8 @@ function renderCalendarPage() {
                 ? "RSVP to an event and your pass will appear here."
                 : "Tap the bookmark on any event to save it."
             }</p>
-            <button class="text-button retry" id="calendar-browse-btn">
-              Browse events ${icon("arrow", 17)}
+            <button class="text-button retry" id="calendar-discover-btn">
+              Discover events ${icon("arrow", 17)}
             </button>
           </div>
         `
@@ -1274,9 +1778,9 @@ function renderCalendarPage() {
     renderCalendarPage();
   });
 
-  const browseBtn = outlet.querySelector("#calendar-browse-btn");
-  if (browseBtn) {
-    browseBtn.addEventListener("click", () => navigate("/"));
+  const discoverBtn = outlet.querySelector("#calendar-discover-btn");
+  if (discoverBtn) {
+    discoverBtn.addEventListener("click", () => navigate("/discover"));
   }
 
   const scheduleList = outlet.querySelector("#calendar-schedule-list");
@@ -1296,7 +1800,7 @@ function renderCalendarPage() {
 }
 
 // ============================================================================
-// Page 3: Groups (/groups)
+// Page 4: Groups (/groups)
 // ============================================================================
 function renderStatusBadgeHtml(status) {
   if (status === "pending") {
@@ -1344,9 +1848,9 @@ function updateGroupsDirectoryList() {
             const following = followSet.has(org.id);
             return `
               <article class="group-card" data-org-id="${escapeAttr(org.id)}">
-                <span class="org-logo ${escapeAttr(org.color)}" data-group-action="view-org" data-org-id="${escapeAttr(org.id)}" style="cursor:pointer">${escapeHtml(org.letter)}</span>
+                <span class="org-logo ${escapeAttr(org.color)} org-clickable" data-group-action="view-org" data-org-id="${escapeAttr(org.id)}" role="button" tabindex="0" aria-label="View ${escapeAttr(org.name)} profile">${escapeHtml(org.letter)}</span>
                 <div class="group-info">
-                  <b data-group-action="view-org" data-org-id="${escapeAttr(org.id)}" style="cursor:pointer">${escapeHtml(org.name)}</b>
+                  <b class="org-clickable" data-group-action="view-org" data-org-id="${escapeAttr(org.id)}" role="button" tabindex="0">${escapeHtml(org.name)}</b>
                   <span>${escapeHtml(org.category)} · ${formatMembers(org.members)} members</span>
                   ${org.description ? `<p>${escapeHtml(org.description)}</p>` : ""}
                   ${
@@ -1373,11 +1877,7 @@ function updateGroupsDirectoryList() {
                   data-org-id="${escapeAttr(org.id)}"
                   aria-pressed="${following}"
                 >
-                  ${
-                    following
-                      ? `${icon("check", 15)} Joined`
-                      : `${icon("plus", 15)} Join`
-                  }
+                  ${following ? `${icon("check", 15)} Joined` : `${icon("plus", 15)} Join`}
                 </button>
               </article>
             `;
@@ -1410,7 +1910,7 @@ function renderGroupsPage() {
   const tab = state.groups.tab;
 
   outlet.innerHTML = `
-    <main class="page">
+    <main class="page" id="main-content" tabindex="-1">
       <section class="page-heading page-heading-row">
         <div>
           <p class="eyebrow">MAKE CAMPUS YOURS</p>
@@ -1471,6 +1971,7 @@ function renderGroupsPage() {
           </label>
           <div class="filter-dropdowns" id="groups-filter-dropdowns"></div>
         </div>
+        <h2 class="sr-only">Approved campus organizations</h2>
         <div id="groups-directory-container"></div>
       `
           : `
@@ -1572,7 +2073,7 @@ function renderGroupsPage() {
                           ${icon("pin", 15)} ${escapeHtml(event.location)}
                         </div>
                       </div>
-                      <img src="${escapeAttr(event.image)}" alt="" />
+                      <img src="${escapeAttr(resolveAssetUrl(event.image))}" alt="${escapeAttr(event.title)} event cover" />
                     </div>
                     <div class="schedule-actions">
                       <button class="chip-button dark" data-group-action="edit-event" data-event-id="${escapeAttr(event.id)}">
@@ -1704,14 +2205,774 @@ function renderGroupsPage() {
 }
 
 // ============================================================================
+// Page 5: Profile (/profile)
+// ============================================================================
+const PREF_CATEGORIES = [
+  "Social",
+  "Free food",
+  "Arts & Music",
+  "Career",
+  "Academic",
+  "Cultural",
+  "Technology",
+  "Sports",
+];
+
+function getUserPrefs() {
+  const key = `tl_user_prefs_${state.user?.id || "default"}`;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) return JSON.parse(raw);
+  } catch {
+    /* ignore */
+  }
+  return {
+    favoriteCategories: ["Social", "Free food", "Arts & Music"],
+    notifications: { reminders: true, clubUpdates: true, freeFoodAlerts: true },
+  };
+}
+
+function saveUserPrefs(prefs) {
+  const key = `tl_user_prefs_${state.user?.id || "default"}`;
+  try {
+    localStorage.setItem(key, JSON.stringify(prefs));
+  } catch {
+    /* ignore */
+  }
+}
+
+function renderProfilePage() {
+  cleanupPageDropdowns();
+  const outlet = document.getElementById("page-outlet");
+  if (!outlet) return;
+
+  const isAdmin = isAdminUser();
+  const canToggle = canToggleAdmin();
+  const u = state.user;
+  const prefs = getUserPrefs();
+  const favSet = new Set(prefs.favoriteCategories || ["Social", "Free food"]);
+  const notif = {
+    reminders: true,
+    clubUpdates: true,
+    freeFoodAlerts: true,
+    ...(prefs.notifications || {}),
+  };
+
+  outlet.innerHTML = `
+    <main class="page" id="main-content" tabindex="-1">
+      <section class="profile-card">
+        <div class="profile-avatar" aria-hidden="true">
+          ${
+            u.picture
+              ? `<img src="${escapeAttr(u.picture)}" alt="" referrerpolicy="no-referrer" />`
+              : escapeHtml(u.initials || "T")
+          }
+        </div>
+        <div>
+          <p class="eyebrow">${isAdmin ? "TERPLINK APP ADMIN" : "UMD STUDENT"}</p>
+          <h1>${escapeHtml(u.name)}</h1>
+          <p class="profile-email">${escapeHtml(u.email)}</p>
+          <span class="verified-pill">
+            ${icon("shield", 13)}
+            ${
+              isAdmin
+                ? "Administrator · Verified UMD account"
+                : "Verified University of Maryland account"
+            }
+          </span>
+        </div>
+      </section>
+
+      <section class="profile-stats">
+        <div>
+          <strong>${u.rsvps.length}</strong>
+          <span>Going</span>
+        </div>
+        <div>
+          <strong>${u.savedEvents.length}</strong>
+          <span>Saved</span>
+        </div>
+        <div>
+          <strong>${u.followedOrgs.length}</strong>
+          <span>Groups</span>
+        </div>
+      </section>
+
+      ${
+        canToggle
+          ? `
+        <section class="role-toggle-card ${isAdmin ? "admin-active" : ""}">
+          <div class="role-toggle-info">
+            <p class="eyebrow">ACCOUNT VIEW MODE · ${escapeHtml(u.email.toUpperCase())}</p>
+            <h2>${isAdmin ? "Admin User Mode Active" : "Normal Student View"}</h2>
+            <p>
+              ${
+                isAdmin
+                  ? "Edit & management controls are enabled on event cards, campus groups, and the Admin Portal."
+                  : "Enable Admin mode to show Edit buttons on event cards, manage campus groups, and access the Admin Portal."
+              }
+            </p>
+          </div>
+          <div class="role-toggle-control" role="group" aria-label="Switch between Normal and Admin user mode">
+            <span class="role-mode-label ${!isAdmin ? "active" : ""}" data-role-mode="normal">Normal</span>
+            <button
+              type="button"
+              role="switch"
+              id="profile-admin-mode-toggle"
+              aria-checked="${isAdmin}"
+              aria-label="Toggle Admin user mode"
+              class="role-switch ${isAdmin ? "on" : ""}"
+            >
+              <span class="role-switch-thumb"></span>
+            </button>
+            <span class="role-mode-label ${isAdmin ? "active admin" : ""}" data-role-mode="admin">Admin</span>
+          </div>
+        </section>
+      `
+          : ""
+      }
+
+      ${
+        isAdmin
+          ? `
+        <section class="admin-callout">
+          <div>
+            <p class="eyebrow">ADMINISTRATION · ${escapeHtml(u.email.toUpperCase())}</p>
+            <h2>Group Approval & Campus Management</h2>
+            <p>
+              Review and approve student organization creation requests and manage all campus groups & events.
+            </p>
+          </div>
+          <button class="primary-button admin-open-btn" data-profile-action="admin">
+            Open Admin Portal
+            ${state.pendingCount > 0 ? `<span class="pending-pill">${state.pendingCount} pending</span>` : ""}
+            ${icon("arrow", 17)}
+          </button>
+        </section>
+      `
+          : ""
+      }
+
+      <section class="preferences-card">
+        <div>
+          <p class="eyebrow">PERSONALIZATION & ALERTS</p>
+          <h2>Favorite campus categories</h2>
+        </div>
+        <div class="pref-pills" id="profile-fav-pills">
+          ${PREF_CATEGORIES.map((cat) => {
+            const active = favSet.has(cat);
+            return `
+              <button
+                type="button"
+                class="pref-pill ${active ? "active" : ""}"
+                data-fav-cat="${escapeAttr(cat)}"
+                aria-pressed="${active}"
+              >
+                ${cat === "Free food" ? '<span class="tiny-dot"></span>' : ""}
+                ${escapeHtml(cat)}
+              </button>
+            `;
+          }).join("")}
+        </div>
+
+        <div class="pref-toggles">
+          <div class="pref-toggle-row">
+            <div>
+              <span>Event reminders</span>
+              <small>Notify 1 hour before RSVP’d events start</small>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              class="pref-switch ${notif.reminders ? "on" : ""}"
+              data-notif-key="reminders"
+              aria-checked="${notif.reminders}"
+              aria-label="Toggle event reminders"
+            ></button>
+          </div>
+          <div class="pref-toggle-row">
+            <div>
+              <span>Organization updates</span>
+              <small>New events posted by groups you’ve joined</small>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              class="pref-switch ${notif.clubUpdates ? "on" : ""}"
+              data-notif-key="clubUpdates"
+              aria-checked="${notif.clubUpdates}"
+              aria-label="Toggle organization updates"
+            ></button>
+          </div>
+          <div class="pref-toggle-row">
+            <div>
+              <span>Free food alerts</span>
+              <small>Instant alert when campus events offer free food</small>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              class="pref-switch ${notif.freeFoodAlerts ? "on" : ""}"
+              data-notif-key="freeFoodAlerts"
+              aria-checked="${notif.freeFoodAlerts}"
+              aria-label="Toggle free food alerts"
+            ></button>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-list">
+        ${
+          isAdmin
+            ? `
+          <button class="admin-link-row" data-profile-action="admin">
+            ${icon("shield", 19)}
+            <span>
+              Admin Dashboard — Approve Group Requests${
+                state.pendingCount > 0 ? ` (${state.pendingCount} pending)` : ""
+              }
+            </span>
+            ${icon("chevron", 18)}
+          </button>
+        `
+            : ""
+        }
+        <button data-profile-action="groups">
+          ${icon("users", 19)}
+          <span>My Groups & Events (${state.myOrganizations.length} created)</span>
+          ${icon("chevron", 18)}
+        </button>
+        <button data-profile-action="new-group">
+          ${icon("plus", 19)}
+          <span>Request a new student group</span>
+          ${icon("chevron", 18)}
+        </button>
+        <button data-profile-action="new-event">
+          ${icon("calendar", 19)}
+          <span>Publish a campus event</span>
+          ${icon("chevron", 18)}
+        </button>
+        ${
+          isStandaloneMode
+            ? `
+          <button type="button" data-profile-action="reset-demo">
+            ${icon("calendar", 19)}
+            <span>Reset sample demo data</span>
+            ${icon("chevron", 18)}
+          </button>
+        `
+            : ""
+        }
+        <button data-profile-action="logout">
+          ${icon("logout", 19)}
+          <span>Sign out</span>
+          ${icon("chevron", 18)}
+        </button>
+        <button data-profile-action="logout-all" class="danger">
+          ${icon("shield", 19)}
+          <span>Sign out of all devices</span>
+          ${icon("chevron", 18)}
+        </button>
+      </section>
+
+      <p class="profile-foot">TerpLink · Built for Terps, by Terps.</p>
+    </main>
+  `;
+
+  const toggleBtn = outlet.querySelector("#profile-admin-mode-toggle");
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", () => setAdminMode(!state.adminMode));
+  }
+  outlet.querySelectorAll("[data-role-mode]").forEach((lbl) => {
+    lbl.addEventListener("click", () => setAdminMode(lbl.dataset.roleMode === "admin"));
+  });
+
+  outlet.querySelector("#profile-fav-pills").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-fav-cat]");
+    if (!btn) return;
+    const cat = btn.dataset.favCat;
+    const currentPrefs = getUserPrefs();
+    const next = new Set(currentPrefs.favoriteCategories || []);
+    if (next.has(cat)) next.delete(cat);
+    else next.add(cat);
+    saveUserPrefs({ ...currentPrefs, favoriteCategories: Array.from(next) });
+    notify("Saved category preferences — your For You feed is updated");
+    renderProfilePage();
+  });
+
+  outlet.querySelectorAll("button[data-notif-key]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.notifKey;
+      const currentPrefs = getUserPrefs();
+      const current = Boolean(currentPrefs.notifications?.[key] ?? true);
+      saveUserPrefs({
+        ...currentPrefs,
+        notifications: { ...(currentPrefs.notifications || {}), [key]: !current },
+      });
+      notify("Updated notification settings");
+      renderProfilePage();
+    });
+  });
+
+  outlet.querySelector("main").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-profile-action]");
+    if (!btn) return;
+    const action = btn.dataset.profileAction;
+    if (action === "admin") navigate("/admin");
+    else if (action === "groups") navigate("/groups");
+    else if (action === "new-group") openGroupModal(null);
+    else if (action === "new-event") openEventModal(null);
+    else if (action === "logout") logout();
+    else if (action === "logout-all") logoutEverywhere(btn);
+    else if (action === "reset-demo") {
+      confirmAction({
+        title: "Reset sample demo data?",
+        message:
+          "This restores the default campus events, organizations, and RSVPs from seed.json.",
+        confirmLabel: "Reset data",
+        danger: true,
+      }).then(async (ok) => {
+        if (!ok) return;
+        await resetDemoData();
+        state.user = null;
+        state.status = "anonymous";
+        shellMounted = false;
+        currentRoute = null;
+        navigate("/login", { replace: true });
+        notify("Demo data reset to defaults");
+      });
+    }
+  });
+}
+
+// ============================================================================
+// Page 6: Admin (/admin)
+// ============================================================================
+function renderAdminBody() {
+  const bodyEl = document.getElementById("admin-body-container");
+  if (!bodyEl) return;
+
+  const { data, loading, error, tab, statusFilter, eventCatFilter, busyId } = state.admin;
+  const pending = data?.pendingOrganizations || [];
+  const allOrgs = data?.organizations || [];
+  const allEvents = data?.events || [];
+
+  const filteredOrgs =
+    statusFilter === "all" ? allOrgs : allOrgs.filter((o) => o.status === statusFilter);
+  const filteredEvents =
+    eventCatFilter === "all" ? allEvents : allEvents.filter((e) => e.category === eventCatFilter);
+
+  let html = "";
+  if (error) {
+    html += `<div class="login-error" role="alert">${escapeHtml(error)}</div>`;
+  }
+
+  if (loading) {
+    html += `<p class="result-count">Loading campus administration data…</p>`;
+  } else if (tab === "pending") {
+    if (pending.length) {
+      html += `
+        <div class="schedule-list">
+          ${pending
+            .map(
+              (org) => `
+            <article class="schedule-item admin-request-card">
+              <div class="admin-request-top">
+                <span class="org-logo ${escapeAttr(org.color)}">${escapeHtml(org.letter)}</span>
+                <div class="group-info">
+                  <div class="group-title-row">
+                    <b>${escapeHtml(org.name)}</b>
+                    <span class="status-badge pending">Pending review</span>
+                  </div>
+                  <span>
+                    ${escapeHtml(org.category)} · Requested by <b>${escapeHtml(org.createdByName || "UMD Student")}</b> (${escapeHtml(
+                      org.createdByEmail || "UMD Student",
+                    )})
+                  </span>
+                  ${org.description ? `<p>${escapeHtml(org.description)}</p>` : ""}
+                </div>
+              </div>
+              <div class="schedule-actions">
+                <button
+                  class="chip-button approve-btn"
+                  data-admin-action="approve-org"
+                  data-org-id="${escapeAttr(org.id)}"
+                  ${busyId === org.id ? "disabled" : ""}
+                >
+                  ${icon("check", 15)} Approve group
+                </button>
+                <button
+                  class="chip-button danger"
+                  data-admin-action="reject-org"
+                  data-org-id="${escapeAttr(org.id)}"
+                  ${busyId === org.id ? "disabled" : ""}
+                >
+                  ${icon("close", 15)} Reject
+                </button>
+                <button
+                  class="chip-button"
+                  data-admin-action="edit-org"
+                  data-org-id="${escapeAttr(org.id)}"
+                >
+                  ${icon("edit", 14)} Edit details
+                </button>
+              </div>
+            </article>
+          `,
+            )
+            .join("")}
+        </div>
+      `;
+    } else {
+      html += `
+        <div class="empty-state">
+          ${icon("check", 28)}
+          <h3>All caught up!</h3>
+          <p>There are no pending group creation requests waiting for approval.</p>
+        </div>
+      `;
+    }
+  } else if (tab === "groups") {
+    html += `
+      <div class="group-list">
+        ${filteredOrgs
+          .map(
+            (org) => `
+          <article class="group-card manage-group-card">
+            <span class="org-logo ${escapeAttr(org.color)}">${escapeHtml(org.letter)}</span>
+            <div class="group-info">
+              <div class="group-title-row">
+                <b>${escapeHtml(org.name)}</b>
+                <span class="status-badge ${escapeAttr(org.status)}">${escapeHtml(org.status)}</span>
+              </div>
+              <span>
+                ${escapeHtml(org.category)} · ${formatMembers(org.members)} members · Owner: ${escapeHtml(
+                  org.createdByEmail || org.createdByName || "UMD Student",
+                )}
+              </span>
+              ${org.description ? `<p>${escapeHtml(org.description)}</p>` : ""}
+              <div class="group-owner-bar">
+                ${
+                  org.status !== "approved"
+                    ? `
+                  <button
+                    type="button"
+                    class="chip-button approve-btn"
+                    data-admin-action="approve-org"
+                    data-org-id="${escapeAttr(org.id)}"
+                    ${busyId === org.id ? "disabled" : ""}
+                  >
+                    ${icon("check", 14)} Approve
+                  </button>
+                `
+                    : `
+                  <button
+                    type="button"
+                    class="chip-button dark"
+                    data-admin-action="post-event"
+                    data-org-id="${escapeAttr(org.id)}"
+                  >
+                    ${icon("plus", 14)} Post event
+                  </button>
+                `
+                }
+                <button
+                  type="button"
+                  class="chip-button"
+                  data-admin-action="edit-org"
+                  data-org-id="${escapeAttr(org.id)}"
+                >
+                  ${icon("edit", 14)} Edit
+                </button>
+                <button
+                  type="button"
+                  class="chip-button danger"
+                  data-admin-action="delete-org"
+                  data-org-id="${escapeAttr(org.id)}"
+                >
+                  ${icon("trash", 14)} Delete
+                </button>
+              </div>
+            </div>
+          </article>
+        `,
+          )
+          .join("")}
+      </div>
+    `;
+  } else {
+    html += `
+      <div class="schedule-list">
+        ${filteredEvents
+          .map(
+            (event) => `
+          <article class="schedule-item">
+            <div class="schedule-main">
+              <div class="date-tile static">
+                <strong>${dayNum(event.startsAt)}</strong>
+                <span>${monthAbbr(event.startsAt)}</span>
+              </div>
+              <div class="schedule-info">
+                <p class="card-org">
+                  ${escapeHtml(event.org)} ${event.featured ? "· ★ FEATURED HERO" : ""}
+                </p>
+                <b>${escapeHtml(event.title)}</b>
+                <div class="detail">
+                  ${icon("clock", 15)} ${timeOf(event.startsAt)} · ${event.attendees} going
+                </div>
+                <div class="detail">
+                  ${icon("pin", 15)} ${escapeHtml(event.location)}
+                </div>
+              </div>
+              <img src="${escapeAttr(resolveAssetUrl(event.image))}" alt="${escapeAttr(event.title)} event cover" />
+            </div>
+            <div class="schedule-actions">
+              <button
+                class="chip-button dark"
+                data-admin-action="edit-event"
+                data-event-id="${escapeAttr(event.id)}"
+              >
+                ${icon("edit", 14)} Edit event
+              </button>
+              <button
+                class="chip-button danger"
+                data-admin-action="delete-event"
+                data-event-id="${escapeAttr(event.id)}"
+              >
+                ${icon("trash", 14)} Delete event
+              </button>
+            </div>
+          </article>
+        `,
+          )
+          .join("")}
+      </div>
+    `;
+  }
+
+  bodyEl.innerHTML = html;
+}
+
+function renderAdminPage() {
+  if (!isAdminUser()) {
+    navigate("/profile", { replace: true });
+    return;
+  }
+
+  cleanupPageDropdowns();
+  const outlet = document.getElementById("page-outlet");
+  if (!outlet) return;
+
+  const { data, tab, statusFilter, eventCatFilter } = state.admin;
+  const pending = data?.pendingOrganizations || [];
+  const allOrgs = data?.organizations || [];
+  const allEvents = data?.events || [];
+  const stats = data?.stats || {
+    pendingOrgs: 0,
+    approvedOrgs: 0,
+    totalEvents: 0,
+    totalUsers: 0,
+  };
+
+  outlet.innerHTML = `
+    <main class="page" id="main-content" tabindex="-1">
+      <section class="page-heading page-heading-row">
+        <div>
+          <p class="eyebrow">TERPLINK ADMIN PORTAL · ${escapeHtml(state.user.email.toUpperCase())}</p>
+          <h1>Admin Dashboard</h1>
+          <p>Approve student organization creation requests and manage all campus groups & events.</p>
+        </div>
+        <div class="heading-actions">
+          <button class="action-pill" data-admin-action="new-group">
+            ${icon("plus", 16)} New group
+          </button>
+          <button class="action-pill dark" data-admin-action="new-event">
+            ${icon("plus", 16)} New event
+          </button>
+        </div>
+      </section>
+
+      <section class="profile-stats admin-stats">
+        <div>
+          <strong>${stats.pendingOrgs}</strong>
+          <span>Pending Requests</span>
+        </div>
+        <div>
+          <strong>${stats.approvedOrgs}</strong>
+          <span>Approved Groups</span>
+        </div>
+        <div>
+          <strong>${stats.totalEvents}</strong>
+          <span>Campus Events</span>
+        </div>
+        <div>
+          <strong>${stats.totalUsers}</strong>
+          <span>UMD Users</span>
+        </div>
+      </section>
+
+      <div class="admin-tab-bar">
+        <div class="segmented" role="tablist">
+          <button
+            role="tab"
+            data-tab="pending"
+            aria-selected="${tab === "pending"}"
+            class="${tab === "pending" ? "active" : ""}"
+          >
+            Pending Approvals <em>${pending.length}</em>
+          </button>
+          <button
+            role="tab"
+            data-tab="groups"
+            aria-selected="${tab === "groups"}"
+            class="${tab === "groups" ? "active" : ""}"
+          >
+            All Groups <em>${allOrgs.length}</em>
+          </button>
+          <button
+            role="tab"
+            data-tab="events"
+            aria-selected="${tab === "events"}"
+            class="${tab === "events" ? "active" : ""}"
+          >
+            All Events <em>${allEvents.length}</em>
+          </button>
+        </div>
+        <span id="admin-filter-dd-slot"></span>
+      </div>
+
+      <h2 class="sr-only">Administration queue</h2>
+      <div id="admin-body-container"></div>
+    </main>
+  `;
+
+  const ddSlot = outlet.querySelector("#admin-filter-dd-slot");
+  if (tab === "groups") {
+    const statusDd = registerDropdown(
+      createDropdown({
+        variant: "pill",
+        align: "right",
+        value: statusFilter,
+        onChange: (val) => {
+          state.admin.statusFilter = val;
+          renderAdminBody();
+        },
+        options: STATUS_FILTER_OPTIONS,
+        ariaLabel: "Filter groups by approval status",
+      }),
+    );
+    ddSlot.appendChild(statusDd);
+  } else if (tab === "events") {
+    const catDd = registerDropdown(
+      createDropdown({
+        variant: "pill",
+        align: "right",
+        value: eventCatFilter,
+        onChange: (val) => {
+          state.admin.eventCatFilter = val;
+          renderAdminBody();
+        },
+        options: ADMIN_EVENT_CATEGORY_OPTIONS,
+        ariaLabel: "Filter events by category",
+      }),
+    );
+    ddSlot.appendChild(catDd);
+  }
+
+  outlet.querySelector(".segmented").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-tab]");
+    if (!btn) return;
+    state.admin.tab = btn.dataset.tab;
+    renderAdminPage();
+  });
+
+  outlet.querySelector("main").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-admin-action]");
+    if (!btn) return;
+    const action = btn.dataset.adminAction;
+    const findOrg = (id) =>
+      (state.admin.data?.organizations || []).find((o) => o.id === id) ||
+      state.organizations.find((o) => o.id === id);
+    const findEvent = (id) =>
+      (state.admin.data?.events || []).find((ev) => ev.id === id) ||
+      state.events.find((ev) => ev.id === id);
+
+    if (action === "new-group") {
+      openGroupModal(null);
+    } else if (action === "new-event") {
+      openEventModal(null);
+    } else if (action === "approve-org") {
+      const org = findOrg(btn.dataset.orgId);
+      if (!org) return;
+      state.admin.busyId = org.id;
+      renderAdminBody();
+      try {
+        await api.post(`/admin/organizations/${org.id}/approve`);
+        notify(`Approved "${org.name}"`);
+        await Promise.all([loadAdminOverview(), loadAppData()]);
+      } catch (err) {
+        notify(err?.message || "Could not approve group");
+      } finally {
+        state.admin.busyId = null;
+        renderAdminBody();
+      }
+    } else if (action === "reject-org") {
+      const org = findOrg(btn.dataset.orgId);
+      if (!org) return;
+      const reason = await promptAction({
+        title: `Reject "${org.name}"?`,
+        message:
+          "Provide an optional explanation that will be shown to the student who submitted this request.",
+        label: "Rejection reason (optional)",
+        defaultValue: "Please add more details about your group’s mission and activities.",
+        confirmLabel: "Reject group",
+        danger: true,
+      });
+      if (reason === null) return;
+      state.admin.busyId = org.id;
+      renderAdminBody();
+      try {
+        await api.post(`/admin/organizations/${org.id}/reject`, { reason });
+        notify(`Rejected "${org.name}"`);
+        await Promise.all([loadAdminOverview(), loadAppData()]);
+      } catch (err) {
+        notify(err?.message || "Could not reject group");
+      } finally {
+        state.admin.busyId = null;
+        renderAdminBody();
+      }
+    } else if (action === "edit-org") {
+      const org = findOrg(btn.dataset.orgId);
+      if (org) openGroupModal(org);
+    } else if (action === "post-event") {
+      openEventModal(null, btn.dataset.orgId);
+    } else if (action === "delete-org") {
+      const org = findOrg(btn.dataset.orgId);
+      if (org) await deleteGroup(org);
+    } else if (action === "edit-event") {
+      const ev = findEvent(btn.dataset.eventId);
+      if (ev) openEventModal(ev);
+    } else if (action === "delete-event") {
+      const ev = findEvent(btn.dataset.eventId);
+      if (ev) await deleteEvent(ev);
+    }
+  });
+
+  renderAdminBody();
+}
+
+// ============================================================================
 // Route Synchronization & Boot
 // ============================================================================
 function refreshCurrentPage() {
   if (!shellMounted || state.status !== "authenticated") return;
   const pathname = getPathname();
   if (pathname === "/") renderHomePage();
+  else if (pathname === "/discover") renderDiscoverPage();
   else if (pathname === "/calendar") renderCalendarPage();
   else if (pathname === "/groups") renderGroupsPage();
+  else if (pathname === "/profile") renderProfilePage();
+  else if (pathname === "/admin") renderAdminPage();
 }
 
 function syncApp() {
@@ -1724,7 +2985,7 @@ function syncApp() {
   if (state.status !== "authenticated") {
     if (pathname !== "/login") {
       state.returnTo = pathname;
-      window.history.replaceState({}, "", "/login");
+      setRouteUrl("/login", true);
     }
     if (currentRoute !== "/login") {
       renderLoginScreen();
@@ -1734,19 +2995,23 @@ function syncApp() {
 
   // Authenticated
   if (pathname === "/login") {
-    window.history.replaceState({}, "", "/");
+    setRouteUrl("/", true);
+  }
+  const activePath = getPathname();
+  if (activePath === "/admin" && !isAdminUser()) {
+    setRouteUrl("/profile", true);
   }
 
   const finalPath = getPathname();
-  if (window.location.pathname !== finalPath) {
-    window.history.replaceState({}, "", finalPath);
-  }
   ensureShellMounted();
 
   if (currentRoute !== finalPath) {
     currentRoute = finalPath;
     updateShellChrome();
     refreshCurrentPage();
+    if (finalPath === "/admin" && isAdminUser()) {
+      loadAdminOverview();
+    }
   } else {
     updateShellChrome();
   }
@@ -1796,4 +3061,3 @@ function checkSplashTransition() {
 }
 
 boot();
-

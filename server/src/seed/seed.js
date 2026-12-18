@@ -11,4 +11,3 @@ if (!config.mongoUri) {
 await connectDB();
 await seedDatabase({ reset: process.argv.includes("--reset") });
 await disconnectDB();
-

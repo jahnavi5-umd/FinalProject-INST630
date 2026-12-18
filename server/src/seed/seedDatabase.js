@@ -7,7 +7,10 @@ export async function seedDatabase({ reset = false } = {}) {
     await Promise.all([Event.deleteMany({}), Organization.deleteMany({})]);
   } else if ((await Event.estimatedDocumentCount()) > 0) {
     // Ensure any legacy seeded organizations have status: "approved"
-    await Organization.updateMany?.({ status: { $exists: false } }, { $set: { status: "approved" } });
+    await Organization.updateMany?.(
+      { status: { $exists: false } },
+      { $set: { status: "approved" } },
+    );
     return false;
   }
 

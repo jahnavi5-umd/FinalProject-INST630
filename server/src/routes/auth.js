@@ -57,7 +57,9 @@ router.post("/google", loginLimiter, async (req, res, next) => {
       });
       payload = ticket.getPayload();
     } catch {
-      return res.status(401).json({ error: "Google sign-in could not be verified. Please try again." });
+      return res
+        .status(401)
+        .json({ error: "Google sign-in could not be verified. Please try again." });
     }
 
     if (!payload?.sub || !payload.email || payload.email_verified !== true) {
@@ -79,7 +81,11 @@ router.post("/google", loginLimiter, async (req, res, next) => {
     const normalizedEmail = payload.email.trim().toLowerCase();
     const fallbackName = normalizedEmail.split("@")[0];
     const fullName = (payload.name || fallbackName).trim().slice(0, 120);
-    const role = isAdminEmail(normalizedEmail) ? "admin" : existing?.role === "admin" ? "admin" : "student";
+    const role = isAdminEmail(normalizedEmail)
+      ? "admin"
+      : existing?.role === "admin"
+        ? "admin"
+        : "student";
     const update = {
       email: normalizedEmail,
       name: fullName,

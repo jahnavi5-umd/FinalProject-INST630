@@ -29,7 +29,13 @@ function getPath(obj, dotPath) {
 }
 
 function matchCondition(val, cond) {
-  if (cond && typeof cond === "object" && !Array.isArray(cond) && !(cond instanceof Date) && !(cond instanceof mongoose.Types.ObjectId)) {
+  if (
+    cond &&
+    typeof cond === "object" &&
+    !Array.isArray(cond) &&
+    !(cond instanceof Date) &&
+    !(cond instanceof mongoose.Types.ObjectId)
+  ) {
     if ("$exists" in cond) {
       const exists = val !== undefined;
       if (Boolean(cond.$exists) !== exists) return false;
@@ -44,7 +50,10 @@ function matchCondition(val, cond) {
     if ("$gt" in cond && !(val > cond.$gt)) return false;
     if ("$gte" in cond) {
       const a = val instanceof Date || typeof val === "string" ? +new Date(val) : val;
-      const b = cond.$gte instanceof Date || typeof cond.$gte === "string" ? +new Date(cond.$gte) : cond.$gte;
+      const b =
+        cond.$gte instanceof Date || typeof cond.$gte === "string"
+          ? +new Date(cond.$gte)
+          : cond.$gte;
       if (!(a >= b)) return false;
     }
     if ("$lt" in cond && !(val < cond.$lt)) return false;
@@ -118,7 +127,12 @@ function applyUpdate(raw, update = {}, isInsert = false) {
   if (update.$pull) {
     for (const [k, cond] of Object.entries(update.$pull)) {
       const arr = Array.isArray(raw[k]) ? raw[k] : [];
-      if (cond && typeof cond === "object" && !Array.isArray(cond) && !(cond instanceof mongoose.Types.ObjectId)) {
+      if (
+        cond &&
+        typeof cond === "object" &&
+        !Array.isArray(cond) &&
+        !(cond instanceof mongoose.Types.ObjectId)
+      ) {
         raw[k] = arr.filter((item) => !matches(item, cond));
       } else {
         raw[k] = arr.filter((item) => str(item) !== str(cond));
@@ -229,7 +243,8 @@ export function attachEmbeddedStore(models) {
 
     Model.deleteMany = async (filter = {}) => {
       const before = store[name].length;
-      store[name] = Object.keys(filter).length === 0 ? [] : store[name].filter((r) => !matches(r, filter));
+      store[name] =
+        Object.keys(filter).length === 0 ? [] : store[name].filter((r) => !matches(r, filter));
       saveStore(store);
       return { deletedCount: before - store[name].length };
     };
@@ -264,7 +279,8 @@ export function attachEmbeddedStore(models) {
       return hydrate(validated);
     };
 
-    Model.findByIdAndUpdate = (id, update, opts) => Model.findOneAndUpdate({ _id: str(id) }, update, opts);
+    Model.findByIdAndUpdate = (id, update, opts) =>
+      Model.findOneAndUpdate({ _id: str(id) }, update, opts);
 
     Model.updateOne = async (filter = {}, update = {}) => {
       const res = await Model.findOneAndUpdate(filter, update);
@@ -272,4 +288,3 @@ export function attachEmbeddedStore(models) {
     };
   }
 }
-

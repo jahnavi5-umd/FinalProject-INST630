@@ -32,7 +32,12 @@ export function createApp() {
         directives: {
           "default-src": ["'self'"],
           "script-src": ["'self'", "https://accounts.google.com/gsi/client"],
-          "style-src": ["'self'", "'unsafe-inline'", "https://accounts.google.com/gsi/style", "https://fonts.googleapis.com"],
+          "style-src": [
+            "'self'",
+            "'unsafe-inline'",
+            "https://accounts.google.com/gsi/style",
+            "https://fonts.googleapis.com",
+          ],
           "font-src": ["'self'", "https://fonts.gstatic.com"],
           "img-src": ["'self'", "data:", "https:"],
           "connect-src": ["'self'", "https://accounts.google.com/gsi/"],
@@ -47,7 +52,9 @@ export function createApp() {
       // Required so the Google sign-in popup can post the credential back.
       crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
       crossOriginResourcePolicy: { policy: "cross-origin" },
-      strictTransportSecurity: config.isProd ? { maxAge: 63072000, includeSubDomains: true } : false,
+      strictTransportSecurity: config.isProd
+        ? { maxAge: 63072000, includeSubDomains: true }
+        : false,
       referrerPolicy: { policy: "strict-origin-when-cross-origin" },
     }),
   );
@@ -103,7 +110,7 @@ export function createApp() {
   api.use(notFound);
   app.use("/api", api);
 
-  // ---- Serve the built React app in production (or API status when deployed standalone) ----
+  // ---- Serve the built static client app in production (or API status when deployed standalone) ----
   if (fs.existsSync(clientDist)) {
     app.use(express.static(clientDist, { index: false, maxAge: config.isProd ? "1h" : 0 }));
     app.get("*", (req, res) => res.sendFile(path.join(clientDist, "index.html")));

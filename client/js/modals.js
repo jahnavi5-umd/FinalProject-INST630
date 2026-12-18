@@ -1,3 +1,9 @@
+/**
+ * Accessible Modal Dialogs (View / Control layer).
+ * Renders Event Details & RSVP Pass, Organization Profile, Create/Edit Group,
+ * Create/Edit Event, and custom Confirm/Prompt dialogs with Escape dismissal,
+ * backdrop click dismissal, focus trapping, and focus restoration.
+ */
 import { icon } from "./icons.js";
 import { createDropdown } from "./dropdown.js";
 import {
@@ -11,20 +17,26 @@ import {
   downloadICS,
   escapeHtml,
   escapeAttr,
+  resolveAssetUrl,
   EVENT_CATEGORIES,
   ORG_CATEGORIES,
 } from "./format.js";
 
 const PRESET_IMAGES = [
-  { label: "Outdoor Movie", url: "/images/movie-night.jpg" },
-  { label: "Live Concert", url: "/images/terps-after-dark.jpg" },
-  { label: "Career Mixer", url: "/images/career-mixer.jpg" },
-  { label: "Campus Festival", url: "/images/featured-maryland-day.jpg" },
+  { label: "Outdoor Movie", url: "./images/movie-night.jpg" },
+  { label: "Live Concert", url: "./images/terps-after-dark.jpg" },
+  { label: "Career Mixer", url: "./images/career-mixer.jpg" },
+  { label: "Campus Festival", url: "./images/featured-maryland-day.jpg" },
 ];
 
 const COLORS = [
   { value: "red", label: "Maryland Red", sublabel: "Classic crimson badge", badgeColor: "red" },
-  { value: "yellow", label: "Terp Gold", sublabel: "High-contrast gold badge", badgeColor: "yellow" },
+  {
+    value: "yellow",
+    label: "Terp Gold",
+    sublabel: "High-contrast gold badge",
+    badgeColor: "yellow",
+  },
   { value: "black", label: "Obsidian", sublabel: "Stealth dark badge", badgeColor: "black" },
 ];
 
@@ -62,9 +74,35 @@ function campusMapsUrl(location) {
   )}`;
 }
 
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 function bindModalDismiss(backdropEl, onClose) {
+  const previouslyFocused =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
   const onKey = (e) => {
-    if (e.key === "Escape") onClose();
+    if (e.key === "Escape") {
+      onClose();
+      return;
+    }
+    if (e.key === "Tab") {
+      const dialog = backdropEl.querySelector('[role="dialog"]');
+      if (!dialog) return;
+      const focusable = Array.from(dialog.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+        (el) => el.offsetParent !== null,
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
   };
   document.addEventListener("keydown", onKey);
   document.body.style.overflow = "hidden";
@@ -76,6 +114,9 @@ function bindModalDismiss(backdropEl, onClose) {
   return () => {
     document.removeEventListener("keydown", onKey);
     document.body.style.overflow = "";
+    if (previouslyFocused && document.body.contains(previouslyFocused)) {
+      previouslyFocused.focus();
+    }
   };
 }
 
@@ -114,12 +155,12 @@ export function renderRsvpModal(container, { event, passCode, userName, onConfir
     const confirmed = Boolean(currentPassCode);
     if (!confirmed) {
       dialog.innerHTML = `
-        <button class="modal-close" aria-label="Close">${icon("close")}</button>
+        <button type="button" class="modal-close" aria-label="Close">${icon("close")}</button>
         <div class="modal-icon">${icon("ticket", 27)}</div>
         <p class="eyebrow">EVENT DETAILS · ${escapeHtml((event.category || "CAMPUS").toUpperCase())}</p>
         <h2>Save your spot</h2>
         <div class="modal-event">
-          <img src="${escapeAttr(event.image)}" alt="" />
+          <img src="${escapeAttr(resolveAssetUrl(event.image))}" alt="${escapeAttr(event.title)} event cover" />
           <div>
             <b>${escapeHtml(event.title)}</b>
             <span>Hosted by ${escapeHtml(event.org)}</span>
@@ -542,7 +583,14 @@ export function renderGroupModal(container, { initialGroup = null, onSubmit, onC
 // ============================================================================
 export function renderEventModal(
   container,
-  { initialEvent = null, availableOrgs = [], defaultOrgId = "", onSubmit, onClose },
+  {
+    initialEvent = null,
+    availableOrgs = [],
+    defaultOrgId = "",
+    isAdmin = false,
+    onSubmit,
+    onClose,
+  },
 ) {
   container.innerHTML = "";
   const isEdit = Boolean(initialEvent);
@@ -550,13 +598,16 @@ export function renderEventModal(
   let organizationId = initialEvent?.organizationId || defaultOrgId || availableOrgs[0]?.id || "";
   let title = initialEvent?.title || "";
   let category = initialEvent?.category || "Social";
-  let startsAt = initialEvent?.startsAt ? toLocalInputValue(initialEvent.startsAt) : defaultStartValue();
+  let startsAt = initialEvent?.startsAt
+    ? toLocalInputValue(initialEvent.startsAt)
+    : defaultStartValue();
   let endsAt = initialEvent?.endsAt ? toLocalInputValue(initialEvent.endsAt) : "";
   let location = initialEvent?.location || "";
   let note = initialEvent?.note || "";
   let capacity = initialEvent?.capacity ?? "";
-  let image = initialEvent?.image || PRESET_IMAGES[0].url;
+  let image = resolveAssetUrl(initialEvent?.image, PRESET_IMAGES[0].url);
   let description = initialEvent?.description || "";
+  let featured = Boolean(initialEvent?.featured);
   let busy = false;
 
   const orgOptions = availableOrgs.map((org) => ({
@@ -680,6 +731,7 @@ export function renderEventModal(
           id="event-image-input"
           value="${escapeAttr(image)}"
           placeholder="Or paste an https:// image URL"
+          aria-label="Custom cover photo URL"
           maxlength="500"
         />
       </div>
@@ -693,6 +745,17 @@ export function renderEventModal(
           maxlength="4000"
         >${escapeHtml(description)}</textarea>
       </label>
+
+      ${
+        isAdmin
+          ? `
+        <label class="form-checkbox">
+          <input type="checkbox" id="event-featured-input" ${featured ? "checked" : ""} />
+          <span>Feature this event as the Home page hero banner</span>
+        </label>
+      `
+          : ""
+      }
 
       <p class="form-error" id="event-form-error" role="alert" hidden></p>
 
@@ -736,6 +799,7 @@ export function renderEventModal(
   const capacityInput = dialog.querySelector("#event-capacity-input");
   const imageInput = dialog.querySelector("#event-image-input");
   const descInput = dialog.querySelector("#event-desc-input");
+  const featuredInput = dialog.querySelector("#event-featured-input");
   const presetRow = dialog.querySelector("#event-preset-row");
   const errorEl = dialog.querySelector("#event-form-error");
   const submitBtn = dialog.querySelector("#event-submit-btn");
@@ -750,11 +814,7 @@ export function renderEventModal(
   function updateSubmitState() {
     submitBtn.disabled =
       busy || !organizationId || title.trim().length < 2 || location.trim().length < 2;
-    submitLabel.textContent = busy
-      ? "Saving…"
-      : isEdit
-        ? "Save event changes"
-        : "Publish event";
+    submitLabel.textContent = busy ? "Saving…" : isEdit ? "Save event changes" : "Publish event";
   }
 
   titleInput.addEventListener("input", (e) => {
@@ -784,6 +844,11 @@ export function renderEventModal(
   descInput.addEventListener("input", (e) => {
     description = e.target.value;
   });
+  if (featuredInput) {
+    featuredInput.addEventListener("change", (e) => {
+      featured = e.target.checked;
+    });
+  }
 
   presetRow.addEventListener("click", (e) => {
     const btn = e.target.closest(".image-preset");
@@ -821,6 +886,25 @@ export function renderEventModal(
       errorEl.hidden = false;
       return;
     }
+    const parsedCapacity = capacity === "" || capacity === null ? null : Number(capacity);
+    if (
+      parsedCapacity !== null &&
+      (!Number.isInteger(parsedCapacity) || parsedCapacity < 1 || parsedCapacity > 50000)
+    ) {
+      errorEl.textContent = "Max capacity must be a whole number between 1 and 50,000.";
+      errorEl.hidden = false;
+      return;
+    }
+    const cleanedImage = image.trim() || PRESET_IMAGES[0].url;
+    const isSafeImage =
+      cleanedImage.startsWith("./images/") ||
+      cleanedImage.startsWith("/images/") ||
+      /^https?:\/\//i.test(cleanedImage);
+    if (!isSafeImage) {
+      errorEl.textContent = "Cover photo must be a preset image or a valid https:// URL.";
+      errorEl.hidden = false;
+      return;
+    }
 
     busy = true;
     errorEl.hidden = true;
@@ -835,9 +919,10 @@ export function renderEventModal(
         endsAt: endDate ? endDate.toISOString() : null,
         location: location.trim(),
         note: note.trim(),
-        capacity: capacity === "" || capacity === null ? null : Number(capacity),
-        image: image.trim() || PRESET_IMAGES[0].url,
+        capacity: parsedCapacity,
+        image: cleanedImage,
         description: description.trim(),
+        ...(isAdmin ? { featured } : {}),
       });
       handleClose();
     } catch (err) {
@@ -849,6 +934,124 @@ export function renderEventModal(
   });
 
   updateSubmitState();
+  titleInput.focus();
   return { close: handleClose };
 }
 
+// ============================================================================
+// 5. Accessible Confirm & Prompt Dialogs (replaces window.confirm / prompt)
+// ============================================================================
+export function renderConfirmModal(
+  container,
+  { title = "Confirm action", message = "", confirmLabel = "Confirm", danger = false } = {},
+) {
+  return new Promise((resolve) => {
+    container.innerHTML = "";
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop";
+    backdrop.setAttribute("role", "presentation");
+
+    const dialog = document.createElement("div");
+    dialog.className = "rsvp-modal";
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-label", title);
+
+    dialog.innerHTML = `
+      <button type="button" class="modal-close" aria-label="Close">${icon("close")}</button>
+      <p class="eyebrow">${danger ? "CONFIRM DELETION" : "CONFIRM ACTION"}</p>
+      <h2>${escapeHtml(title)}</h2>
+      <p class="modal-event-desc">${escapeHtml(message)}</p>
+      <div class="confirm-modal-actions">
+        <button type="button" class="secondary-button" id="confirm-cancel-btn">Cancel</button>
+        <button type="button" class="primary-button ${danger ? "danger" : ""}" id="confirm-ok-btn">
+          ${escapeHtml(confirmLabel)}
+        </button>
+      </div>
+    `;
+
+    backdrop.appendChild(dialog);
+    container.appendChild(backdrop);
+
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      container.innerHTML = "";
+      resolve(result);
+    };
+
+    const cleanup = bindModalDismiss(backdrop, () => finish(false));
+    dialog.querySelector(".modal-close").addEventListener("click", () => finish(false));
+    dialog.querySelector("#confirm-cancel-btn").addEventListener("click", () => finish(false));
+    dialog.querySelector("#confirm-ok-btn").addEventListener("click", () => finish(true));
+    dialog.querySelector("#confirm-cancel-btn").focus();
+  });
+}
+
+export function renderPromptModal(
+  container,
+  {
+    title = "Enter details",
+    message = "",
+    label = "Note",
+    defaultValue = "",
+    confirmLabel = "Submit",
+    danger = false,
+  } = {},
+) {
+  return new Promise((resolve) => {
+    container.innerHTML = "";
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop";
+    backdrop.setAttribute("role", "presentation");
+
+    const dialog = document.createElement("div");
+    dialog.className = "rsvp-modal";
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-label", title);
+
+    dialog.innerHTML = `
+      <button type="button" class="modal-close" aria-label="Close">${icon("close")}</button>
+      <p class="eyebrow">MODERATION NOTE</p>
+      <h2>${escapeHtml(title)}</h2>
+      ${message ? `<p class="modal-event-desc">${escapeHtml(message)}</p>` : ""}
+      <form class="manage-form" id="prompt-modal-form">
+        <label class="form-field">
+          <span>${escapeHtml(label)}</span>
+          <textarea id="prompt-modal-input" rows="3" maxlength="500">${escapeHtml(defaultValue)}</textarea>
+        </label>
+        <div class="confirm-modal-actions">
+          <button type="button" class="secondary-button" id="prompt-cancel-btn">Cancel</button>
+          <button type="submit" class="primary-button ${danger ? "danger" : ""}">
+            ${escapeHtml(confirmLabel)}
+          </button>
+        </div>
+      </form>
+    `;
+
+    backdrop.appendChild(dialog);
+    container.appendChild(backdrop);
+
+    const input = dialog.querySelector("#prompt-modal-input");
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      container.innerHTML = "";
+      resolve(result);
+    };
+
+    const cleanup = bindModalDismiss(backdrop, () => finish(null));
+    dialog.querySelector(".modal-close").addEventListener("click", () => finish(null));
+    dialog.querySelector("#prompt-cancel-btn").addEventListener("click", () => finish(null));
+    dialog.querySelector("#prompt-modal-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      finish(input.value);
+    });
+    input.focus();
+  });
+}

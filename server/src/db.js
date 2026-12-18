@@ -36,7 +36,9 @@ export async function connectDB() {
 
     attachEmbeddedStore([User, Event, Organization]);
     connected = true;
-    console.log("[db] MONGODB_URI not set - using embedded persistent store (server/.data/terplink.json).");
+    console.log(
+      "[db] MONGODB_URI not set - using embedded persistent store (server/.data/terplink.json).",
+    );
   })();
 
   try {

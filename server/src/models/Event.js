@@ -1,7 +1,15 @@
 import mongoose from "mongoose";
 import { isAdminEmail } from "../config.js";
 
-export const CATEGORIES = ["Social", "Career", "Arts & Music", "Academic", "Cultural", "Sports", "Technology"];
+export const CATEGORIES = [
+  "Social",
+  "Career",
+  "Arts & Music",
+  "Academic",
+  "Cultural",
+  "Sports",
+  "Technology",
+];
 
 const eventSchema = new mongoose.Schema(
   {

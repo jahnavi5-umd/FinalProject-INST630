@@ -19,7 +19,7 @@ export const PRESET_IMAGES = [
 function isValidImageUrl(img) {
   if (typeof img !== "string" || !img.trim()) return false;
   const s = img.trim();
-  if (s.startsWith("/images/")) return true;
+  if (s.startsWith("/images/") || s.startsWith("./images/")) return true;
   try {
     const u = new URL(s);
     return u.protocol === "https:" || u.protocol === "http:";
@@ -35,7 +35,9 @@ async function getManagedOrgIds(user) {
     return new Set(orgs.map((o) => String(o._id)));
   }
   return new Set(
-    orgs.filter((o) => o.createdBy && String(o.createdBy) === String(user._id)).map((o) => String(o._id)),
+    orgs
+      .filter((o) => o.createdBy && String(o.createdBy) === String(user._id))
+      .map((o) => String(o._id)),
   );
 }
 
@@ -75,7 +77,9 @@ router.post("/", async (req, res, next) => {
     const isAdmin = req.user.role === "admin" || isAdminEmail(req.user.email);
     const organizationId = req.body?.organizationId;
     if (!organizationId || !mongoose.isValidObjectId(organizationId)) {
-      return res.status(400).json({ error: "Please select an approved organization to host this event." });
+      return res
+        .status(400)
+        .json({ error: "Please select an approved organization to host this event." });
     }
 
     const org = await Organization.findById(organizationId);
@@ -100,12 +104,16 @@ router.post("/", async (req, res, next) => {
     const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 60) : "";
     const description =
       typeof req.body?.description === "string" ? req.body.description.trim().slice(0, 4000) : "";
-    const image = isValidImageUrl(req.body?.image) ? req.body.image.trim() : "/images/movie-night.jpg";
+    const image = isValidImageUrl(req.body?.image)
+      ? req.body.image.trim()
+      : "/images/movie-night.jpg";
     const startsAt = req.body?.startsAt ? new Date(req.body.startsAt) : null;
     const endsAt = req.body?.endsAt ? new Date(req.body.endsAt) : null;
     const capacityRaw = req.body?.capacity;
     const capacity =
-      capacityRaw !== undefined && capacityRaw !== null && capacityRaw !== "" ? Number(capacityRaw) : undefined;
+      capacityRaw !== undefined && capacityRaw !== null && capacityRaw !== ""
+        ? Number(capacityRaw)
+        : undefined;
 
     if (title.length < 2 || title.length > 140) {
       return res.status(400).json({ error: "Event title must be between 2 and 140 characters." });
@@ -130,7 +138,9 @@ router.post("/", async (req, res, next) => {
     if (wantFeatured) {
       const existingFeatured = await Event.find({ featured: true });
       await Promise.all(
-        existingFeatured.map((ev) => Event.findByIdAndUpdate(ev._id, { $set: { featured: false } })),
+        existingFeatured.map((ev) =>
+          Event.findByIdAndUpdate(ev._id, { $set: { featured: false } }),
+        ),
       );
     }
 
@@ -150,9 +160,7 @@ router.post("/", async (req, res, next) => {
         image,
         featured: wantFeatured,
         featuredLabel: wantFeatured ? req.body?.featuredLabel || "FEATURED ON CAMPUS" : "",
-        featuredHeadline: wantFeatured
-          ? req.body?.featuredHeadline || `${title}\non campus.`
-          : "",
+        featuredHeadline: wantFeatured ? req.body?.featuredHeadline || `${title}\non campus.` : "",
         createdBy: req.user._id,
         createdByName: req.user.name,
         createdByEmail: req.user.email,
@@ -238,13 +246,16 @@ router.put("/:id", validateObjectId(), async (req, res, next) => {
       if (req.body.featured) {
         const existingFeatured = await Event.find({ featured: true });
         await Promise.all(
-          existingFeatured.map((ev) => Event.findByIdAndUpdate(ev._id, { $set: { featured: false } })),
+          existingFeatured.map((ev) =>
+            Event.findByIdAndUpdate(ev._id, { $set: { featured: false } }),
+          ),
         );
       }
       update.featured = req.body.featured;
       if (req.body.featured && !event.featuredHeadline) {
         update.featuredLabel = "FEATURED ON CAMPUS";
-        update.featuredHeadline = req.body?.featuredHeadline || `${update.title || event.title}\non campus.`;
+        update.featuredHeadline =
+          req.body?.featuredHeadline || `${update.title || event.title}\non campus.`;
       }
     }
 
@@ -286,7 +297,8 @@ router.delete("/:id", validateObjectId(), async (req, res, next) => {
 // Save / unsave (bookmark)
 router.put("/:id/save", validateObjectId(), async (req, res, next) => {
   try {
-    if (!(await Event.exists({ _id: req.params.id }))) return res.status(404).json({ error: "Event not found" });
+    if (!(await Event.exists({ _id: req.params.id })))
+      return res.status(404).json({ error: "Event not found" });
     const user = await User.findByIdAndUpdate(
       req.user._id,
       { $addToSet: { savedEvents: req.params.id } },
@@ -300,7 +312,11 @@ router.put("/:id/save", validateObjectId(), async (req, res, next) => {
 
 router.delete("/:id/save", validateObjectId(), async (req, res, next) => {
   try {
-    const user = await User.findByIdAndUpdate(req.user._id, { $pull: { savedEvents: req.params.id } }, { new: true });
+    const user = await User.findByIdAndUpdate(
+      req.user._id,
+      { $pull: { savedEvents: req.params.id } },
+      { new: true },
+    );
     res.json({ user: user.toClient() });
   } catch (err) {
     next(err);
@@ -326,14 +342,20 @@ router.post("/:id/rsvp", validateObjectId(), async (req, res, next) => {
     const event = await Event.findOneAndUpdate(
       {
         _id: eventId,
-        $or: [{ capacity: { $exists: false } }, { capacity: null }, { $expr: { $lt: ["$attendees", "$capacity"] } }],
+        $or: [
+          { capacity: { $exists: false } },
+          { capacity: null },
+          { $expr: { $lt: ["$attendees", "$capacity"] } },
+        ],
       },
       { $inc: { attendees: 1 } },
       { new: true },
     );
     if (!event) {
       const exists = await Event.exists({ _id: eventId });
-      return res.status(exists ? 409 : 404).json({ error: exists ? "This event is full." : "Event not found" });
+      return res
+        .status(exists ? 409 : 404)
+        .json({ error: exists ? "This event is full." : "Event not found" });
     }
 
     const passCode = crypto.randomBytes(9).toString("base64url").toUpperCase();
@@ -371,7 +393,10 @@ router.delete("/:id/rsvp", validateObjectId(), async (req, res, next) => {
       { new: true },
     );
     if (!user) return res.json({ user: req.user.toClient() });
-    await Event.updateOne({ _id: req.params.id, attendees: { $gt: 0 } }, { $inc: { attendees: -1 } });
+    await Event.updateOne(
+      { _id: req.params.id, attendees: { $gt: 0 } },
+      { $inc: { attendees: -1 } },
+    );
     res.json({ user: user.toClient() });
   } catch (err) {
     next(err);

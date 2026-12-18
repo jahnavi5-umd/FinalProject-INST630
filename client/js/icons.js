@@ -38,4 +38,3 @@ export function terpMark(className = "") {
 export function wordmark() {
   return `<span>TERP<span>LINK</span></span>`;
 }
-

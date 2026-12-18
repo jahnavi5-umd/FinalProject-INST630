@@ -43,4 +43,3 @@ export function errorHandler(err, req, res, next) {
   // Never leak stack traces / internals to the client.
   res.status(err.status || 500).json({ error: err.expose ? err.message : "Something went wrong" });
 }
-

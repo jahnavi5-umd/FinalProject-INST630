@@ -1,14 +1,12 @@
-@import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap");
-@import "./reset.css";
-
 :root {
   font-family: "DM Sans", sans-serif;
   color: #181716;
   background: #f7f6f2;
   font-synthesis: none;
   --red: #e21833;
+  --red-text: #b91229;
   --ink: #171615;
-  --muted: #6d6964;
+  --muted: #5d5954;
   --line: #dfddd7;
   --paper: #fff;
 }
@@ -131,6 +129,11 @@ button {
   gap: 9px;
   color: #77736f;
 }
+.desktop-search:focus-within,
+.mobile-search:focus-within {
+  outline: 2px solid var(--red);
+  outline-offset: 2px;
+}
 .desktop-search input,
 .mobile-search input {
   border: 0;
@@ -182,7 +185,7 @@ main {
   margin-bottom: 28px;
 }
 .eyebrow {
-  color: var(--red);
+  color: var(--red-text);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 1.5px;

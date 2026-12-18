@@ -1,3 +1,6 @@
+/**
+ * Shared Formatting, Filtering, Calendar & Asset Helpers (Model / Utility layer).
+ */
 const TZ = "America/New_York";
 
 const part = (date, opts) =>
@@ -32,7 +35,10 @@ export const formatMembers = (n) =>
 
 // ---- Calendar integration ----
 const toICSDate = (d) =>
-  new Date(d).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  new Date(d)
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.\d{3}/, "");
 
 export function googleCalendarUrl(event) {
   const end = event.endsAt || new Date(new Date(event.startsAt).getTime() + 60 * 60 * 1000);
@@ -93,8 +99,26 @@ export function escapeHtml(str = "") {
 
 export const escapeAttr = escapeHtml;
 
+/**
+ * Resolves local image paths relative to the current HTML entry page so assets
+ * load both on Vercel/dev-server root and under VS Code Live Server (/client/index.html).
+ */
+export function resolveAssetUrl(url, fallback = "./images/movie-night.jpg") {
+  const raw = typeof url === "string" ? url.trim() : "";
+  if (!raw) return fallback;
+  if (/^https?:\/\//i.test(raw) || raw.startsWith("data:") || raw.startsWith("./")) {
+    return raw;
+  }
+  if (raw.startsWith("/images/")) {
+    return `.${raw}`;
+  }
+  return raw;
+}
+
 // ---- Shared Event & Organization Constants & Helpers ----
 export const CATEGORIES = ["For you", "Today", "Free food", "Social", "Career", "Arts & Music"];
+
+export const DISCOVER_CATEGORIES = [...CATEGORIES, "Academic", "Cultural", "Sports", "Technology"];
 
 export const EVENT_CATEGORIES = [
   "Social",
@@ -151,3 +175,38 @@ export function filterEvents(list, category, search, now = new Date()) {
   });
 }
 
+/**
+ * Counts events per category using Array.prototype.reduce.
+ * Returns a map such as { Social: 2, Career: 1, "Free food": 4 }.
+ */
+export function countEventsByCategory(list = []) {
+  return list.reduce((counts, event) => {
+    const cat = event.category || "Other";
+    counts[cat] = (counts[cat] || 0) + 1;
+    if ((event.note || "").toLowerCase().includes("free")) {
+      counts["Free food"] = (counts["Free food"] || 0) + 1;
+    }
+    return counts;
+  }, {});
+}
+
+/**
+ * Boosts events matching the student's favorite categories or followed organizations
+ * while preserving the underlying sort order within each tier.
+ */
+export function prioritizeForUser(list = [], favoriteCategories = [], followedOrgIds = []) {
+  const favSet = new Set(favoriteCategories);
+  const followSet = new Set(followedOrgIds);
+  if (favSet.size === 0 && followSet.size === 0) return [...list];
+  const score = (ev) => {
+    let s = 0;
+    if (followSet.has(ev.organizationId)) s += 2;
+    if (favSet.has(ev.category)) s += 1;
+    if (favSet.has("Free food") && (ev.note || "").toLowerCase().includes("free")) s += 1;
+    return s;
+  };
+  return list
+    .map((ev, index) => ({ ev, index, score: score(ev) }))
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((item) => item.ev);
+}

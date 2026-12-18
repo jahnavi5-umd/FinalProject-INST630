@@ -2,16 +2,42 @@
 // Images are served locally from client/public/images (downloaded from the Figma file's sources).
 
 export const organizations = [
-  { name: "Robotics @ Maryland", category: "Technology", members: 624, color: "yellow",
-    description: "Designing, building and competing with autonomous robots since 2003." },
-  { name: "Maryland Music Collective", category: "Arts", members: 391, color: "red",
-    description: "A home for student musicians of every genre - open jams, showcases and studio time." },
-  { name: "Black Student Union", category: "Community", members: 1200, color: "black",
-    description: "Uplifting Black students at UMD through culture, advocacy and community." },
-  { name: "Student Entertainment Events", category: "Entertainment", members: 980, color: "red",
-    description: "SEE brings concerts, comedy, films and Terps After Dark to campus." },
-  { name: "Dingman Center for Entrepreneurship", category: "Career", members: 540, color: "yellow",
-    description: "The University of Maryland's hub for student founders and startup careers." },
+  {
+    name: "Robotics @ Maryland",
+    category: "Technology",
+    members: 624,
+    color: "yellow",
+    description: "Designing, building and competing with autonomous robots since 2003.",
+  },
+  {
+    name: "Maryland Music Collective",
+    category: "Arts",
+    members: 391,
+    color: "red",
+    description:
+      "A home for student musicians of every genre - open jams, showcases and studio time.",
+  },
+  {
+    name: "Black Student Union",
+    category: "Community",
+    members: 1200,
+    color: "black",
+    description: "Uplifting Black students at UMD through culture, advocacy and community.",
+  },
+  {
+    name: "Student Entertainment Events",
+    category: "Entertainment",
+    members: 980,
+    color: "red",
+    description: "SEE brings concerts, comedy, films and Terps After Dark to campus.",
+  },
+  {
+    name: "Dingman Center for Entrepreneurship",
+    category: "Career",
+    members: 540,
+    color: "yellow",
+    description: "The University of Maryland's hub for student founders and startup careers.",
+  },
 ];
 
 export const events = [
@@ -41,7 +67,8 @@ export const events = [
     attendees: 248,
     note: "Free popcorn",
     image: "/images/movie-night.jpg",
-    description: "Bring a blanket and your friends for a screening under the stars on McKeldin Mall.",
+    description:
+      "Bring a blanket and your friends for a screening under the stars on McKeldin Mall.",
   },
   {
     title: "Terps After Dark: Live",
@@ -68,4 +95,3 @@ export const events = [
     description: "Meet founders and recruiters from the region's fastest-growing startups.",
   },
 ];
-

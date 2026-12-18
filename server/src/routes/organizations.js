@@ -20,7 +20,9 @@ router.get("/", async (req, res, next) => {
     const isAdmin = req.user.role === "admin" || isAdminEmail(req.user.email);
 
     const approved = all.filter((o) => !o.status || o.status === "approved");
-    const myOrganizations = all.filter((o) => o.createdBy && String(o.createdBy) === String(req.user._id));
+    const myOrganizations = all.filter(
+      (o) => o.createdBy && String(o.createdBy) === String(req.user._id),
+    );
     const pendingCount = isAdmin ? all.filter((o) => o.status === "pending").length : 0;
 
     res.json({
@@ -39,7 +41,8 @@ router.post("/", async (req, res, next) => {
   try {
     const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
     const category = typeof req.body?.category === "string" ? req.body.category.trim() : "";
-    const description = typeof req.body?.description === "string" ? req.body.description.trim() : "";
+    const description =
+      typeof req.body?.description === "string" ? req.body.description.trim() : "";
     const color = VALID_COLORS.has(req.body?.color) ? req.body.color : "red";
 
     if (name.length < 2 || name.length > 140) {
@@ -98,9 +101,12 @@ router.put("/:id", validateObjectId(), async (req, res, next) => {
     }
 
     const name = typeof req.body?.name === "string" ? req.body.name.trim() : org.name;
-    const category = typeof req.body?.category === "string" ? req.body.category.trim() : org.category;
+    const category =
+      typeof req.body?.category === "string" ? req.body.category.trim() : org.category;
     const description =
-      typeof req.body?.description === "string" ? req.body.description.trim() : org.description || "";
+      typeof req.body?.description === "string"
+        ? req.body.description.trim()
+        : org.description || "";
     const color = VALID_COLORS.has(req.body?.color) ? req.body.color : org.color;
 
     if (name.length < 2 || name.length > 140) {
@@ -112,7 +118,12 @@ router.put("/:id", validateObjectId(), async (req, res, next) => {
 
     if (name.toLowerCase() !== org.name.toLowerCase()) {
       const all = await Organization.find();
-      if (all.some((o) => String(o._id) !== String(org._id) && o.name.trim().toLowerCase() === name.toLowerCase())) {
+      if (
+        all.some(
+          (o) =>
+            String(o._id) !== String(org._id) && o.name.trim().toLowerCase() === name.toLowerCase(),
+        )
+      ) {
         return res.status(409).json({ error: "Another organization already uses that name." });
       }
     }
@@ -123,7 +134,11 @@ router.put("/:id", validateObjectId(), async (req, res, next) => {
       setFields.rejectionReason = "";
     }
 
-    const updated = await Organization.findByIdAndUpdate(org._id, { $set: setFields }, { new: true });
+    const updated = await Organization.findByIdAndUpdate(
+      org._id,
+      { $set: setFields },
+      { new: true },
+    );
 
     if (name !== org.name) {
       const orgEvents = await Event.find({ organization: org._id });
@@ -187,7 +202,11 @@ router.delete("/:id/follow", validateObjectId(), async (req, res, next) => {
       { $pull: { followedOrgs: req.params.id } },
       { new: true },
     );
-    if (user) await Organization.updateOne({ _id: req.params.id, members: { $gt: 0 } }, { $inc: { members: -1 } });
+    if (user)
+      await Organization.updateOne(
+        { _id: req.params.id, members: { $gt: 0 } },
+        { $inc: { members: -1 } },
+      );
     const fresh = user || (await User.findById(req.user._id));
     res.json({ user: fresh.toClient() });
   } catch (err) {
